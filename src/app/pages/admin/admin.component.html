@@ -23,7 +23,7 @@
         </div>
         <div class="refresh-control">
           <span>Last updated: {{ formatLastUpdated() }}</span>
-          <button class="refresh-button" type="button" [disabled]="isLoading" (click)="refresh()">
+          <button class="refresh-button" type="button" [disabled]="isLoading || !!updatingTop5MatchId || !!removingTop5MatchId" (click)="refresh()">
             {{ isLoading ? 'Refreshing…' : 'Refresh' }}
           </button>
         </div>
@@ -161,7 +161,7 @@
                           <div class="top-five-content">
                             <div class="section-heading top-five-heading">
                               <strong>Top 5 matches</strong>
-                              <span>Loaded on demand</span>
+                              <span>Details shown on demand</span>
                             </div>
                             @if (isTop5Loading(row.id)) {
                               <p class="top-five-state">Loading Top 5 matches…</p>
@@ -176,6 +176,7 @@
                                         <th scope="col">Mentor email</th>
                                         <th scope="col">Match score</th>
                                         <th scope="col">Status</th>
+                                        <th scope="col">Actions</th>
                                       </tr>
                                     </thead>
                                     <tbody>
@@ -192,12 +193,17 @@
                                             @if (match.isUnavailable) {
                                               <span class="status assigned">Unavailable</span>
                                             } @else {
-                                              <select class="refresh-button" [value]="getTopMatchStatus(match)" [disabled]="isTopMatchStatusUpdating(match)" [attr.aria-label]="'Status for ' + (match.mentorFullName ?? 'mentor')" (change)="updateTopMatchStatus(row.id, match, $event)">
+                                              <select class="refresh-button" [value]="getTopMatchStatus(match)" [disabled]="!!updatingTop5MatchId || !!removingTop5MatchId" [attr.aria-label]="'Status for ' + (match.mentorFullName ?? 'mentor')" (change)="updateTopMatchStatus(row.id, match, $event)">
                                                 <option value="available">Available</option>
                                                 <option value="notInterested" [disabled]="getTopMatchStatus(match) === 'selected'">Not interested</option>
                                                 <option value="selected">Selected</option>
                                               </select>
                                             }
+                                          </td>
+                                          <td>
+                                            <button class="refresh-button" type="button" [disabled]="!!updatingTop5MatchId || !!removingTop5MatchId" [attr.aria-label]="'Remove match with ' + (match.mentorFullName ?? 'mentor')" (click)="removeMatch(row.id, match)">
+                                              {{ removingTop5MatchId === match.id ? 'Removing…' : 'Remove Match' }}
+                                            </button>
                                           </td>
                                         </tr>
                                       }
@@ -232,6 +238,7 @@
           <div>
             <p class="eyebrow">Mentors</p>
             <h2 id="mentors-title">Mentor availability</h2>
+            <small>Mentors in current matches and preserved selections or assignments.</small>
           </div>
           <span>{{ filteredMentorRows.length }} of {{ dashboard.mentorRows.length }} shown</span>
         </div>
@@ -264,7 +271,12 @@
               <tbody>
                 @for (mentor of filteredMentorRows; track mentor.id) {
                   <tr>
-                    <td><strong>{{ mentor.mentorFullName ?? '—' }}</strong></td>
+                    <td>
+                      <strong>{{ mentor.mentorFullName ?? '—' }}</strong>
+                      @if (mentor.activeMatchCount === 0) {
+                        <small>No current matches</small>
+                      }
+                    </td>
                     <td>{{ mentor.mentorEmail ?? '—' }}</td>
                     <td><span class="status" [class.available]="mentor.assignmentStatus === 'available'" [class.assigned]="mentor.assignmentStatus === 'assigned'">{{ mentor.assignmentStatus }}</span></td>
                     <td>

@@ -208,7 +208,19 @@ service cloud.firestore {
                       )
                     ));
 
-      allow create, delete: if false;
+      // Check current selection records, so a batch cannot clear an assignment
+      // and delete its match together. The existing clear-selection flow is separate.
+      allow delete: if isAdmin()
+                    && resource.data.menteeId is string
+                    && resource.data.mentorKey is string
+                    && resource.data.decision != 'selected'
+                    && exists(/databases/$(database)/documents/mentees/$(resource.data.menteeId))
+                    && get(/databases/$(database)/documents/mentees/$(resource.data.menteeId))
+                         .data.get('selectedMatchId', null) != matchId
+                    && get(/databases/$(database)/documents/mentees/$(resource.data.menteeId))
+                         .data.get('selectedMentorKey', null) != resource.data.mentorKey
+                    && !exists(/databases/$(database)/documents/mentorAssignments/$(resource.data.mentorKey));
+      allow create: if false;
     }
 
     // Opaque assignment records used by the final-selection transaction.

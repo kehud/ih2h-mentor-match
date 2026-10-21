@@ -37,6 +37,7 @@ export interface AdminTopMatch {
 }
 
 export interface AdminMentorRow extends AdminMentor {
+  activeMatchCount: number;
   assignmentStatus: 'available' | 'assigned';
   assignedMenteeUid: string | null;
   assignedMenteeName: string | null;

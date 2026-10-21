@@ -49,6 +49,7 @@ export class AdminComponent implements OnInit {
   closingTop5MenteeId: string | null = null;
   updatingTop5MatchId: string | null = null;
   top5StatusError: string | null = null;
+  removingTop5MatchId: string | null = null;
   private readonly topMatchesByMenteeId = new Map<string, AdminTopMatch[]>();
   private readonly topMatchDetailsById = new Map<string, Pick<Match, 'reasons' | 'matchedAreas'>>();
   private readonly loadingTop5MenteeIds = new Set<string>();
@@ -278,6 +279,10 @@ export class AdminComponent implements OnInit {
   }
 
   async updateTopMatchStatus(menteeUid: string, match: AdminTopMatch, event: Event): Promise<void> {
+    if (this.updatingTop5MatchId || this.removingTop5MatchId) {
+      return;
+    }
+
     const select = event.target as HTMLSelectElement;
     const nextStatus = select.value as 'available' | 'notInterested' | 'selected';
     const currentStatus = this.getTopMatchStatus(match);
@@ -323,6 +328,51 @@ export class AdminComponent implements OnInit {
       select.value = currentStatus;
     } finally {
       this.updatingTop5MatchId = null;
+    }
+  }
+
+  async removeMatch(menteeUid: string, match: AdminTopMatch): Promise<void> {
+    if (this.updatingTop5MatchId || this.removingTop5MatchId) {
+      return;
+    }
+
+    this.top5StatusError = null;
+    // Dashboard data can be stale. The service checks current match, profile,
+    // and assignment documents together before deleting anything.
+    if (!window.confirm(`Remove the match with ${match.mentorFullName ?? 'this mentor'} for this mentee? This cannot be undone.`)) {
+      return;
+    }
+
+    this.removingTop5MatchId = match.id;
+    try {
+      await this.adminService.removeMatch(menteeUid, match);
+      const matches = this.topMatchesByMenteeId.get(menteeUid);
+      if (matches) {
+        this.topMatchesByMenteeId.set(menteeUid, matches.filter(item => item.id !== match.id));
+      }
+      const mentor = this.dashboard?.mentorRows.find(row => row.id === match.mentorKey);
+      if (mentor) {
+        mentor.activeMatchCount = Math.max(0, mentor.activeMatchCount - 1);
+        if (
+          mentor.activeMatchCount === 0
+          && mentor.assignmentStatus !== 'assigned'
+          && !this.dashboard?.rows.some(row => row.selectedMentorKey === mentor.id)
+        ) {
+          this.dashboard!.mentorRows = this.dashboard!.mentorRows.filter(row => row.id !== mentor.id);
+        }
+      }
+      this.topMatchDetailsById.delete(match.id);
+      if (this.selectedTop5Match?.id === match.id) {
+        this.closeMatchReason();
+      }
+    } catch (error) {
+      this.top5StatusError = (error as { code?: string })?.code === 'permission-denied'
+        ? 'Firestore denied match removal. Confirm your admin role and that the updated Firestore rules are deployed. No records were deleted.'
+        : error instanceof Error
+          ? error.message
+          : 'Unable to remove this match. Please try again.';
+    } finally {
+      this.removingTop5MatchId = null;
     }
   }
 

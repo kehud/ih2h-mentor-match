@@ -9,6 +9,18 @@ const LANGUAGE_STORAGE_KEY = 'ih2h-mentor-match-language';
 
 const translations = {
   en: {
+    adminCohort: 'Cohort',
+    adminCohortStats: 'Cohort statistics',
+    adminAllCohorts: 'All cohorts',
+    adminUnspecifiedCohort: 'Unspecified',
+    adminAccountCreated: 'Account created',
+    adminTotalMentees: 'Total mentees',
+    adminLoggedIn: 'Logged in',
+    adminSelected: 'Selected',
+    adminAssigned: 'Assigned',
+    adminFirstLogin: 'First observed login',
+    adminFirstSelection: 'First observed selection',
+    adminFirstEventNote: 'First observed dates reflect events recorded since tracking began. Earlier first events may be unknown.',
     signInToViewMatches: 'Sign in to view your mentor matches',
     email: 'Email',
     password: 'Password',
@@ -71,6 +83,18 @@ const translations = {
     hebrew: 'עברית'
   },
   he: {
+    adminCohort: 'מחזור',
+    adminCohortStats: 'נתונים לפי מחזור',
+    adminAllCohorts: 'כל המחזורים',
+    adminUnspecifiedCohort: 'לא צוין',
+    adminAccountCreated: 'תאריך יצירת החשבון',
+    adminTotalMentees: 'סך החניכים',
+    adminLoggedIn: 'התחברו',
+    adminSelected: 'בחרו מנטור',
+    adminAssigned: 'שובצו',
+    adminFirstLogin: 'התחברות ראשונה שתועדה',
+    adminFirstSelection: 'בחירה ראשונה שתועדה',
+    adminFirstEventNote: 'התאריכים הראשונים שתועדו משקפים אירועים מתחילת המעקב. ייתכן שמועדי האירועים הראשונים בפועל אינם ידועים.',
     signInToViewMatches: 'התחברו כדי לצפות בהתאמות המנטורים שלכם',
     email: 'אימייל',
     password: 'סיסמה',

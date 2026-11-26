@@ -49,6 +49,12 @@ export class AdminService {
       .filter(mentee => !adminUserIds.has(mentee.id));
     const assignments = assignmentsSnapshot.docs
       .map(document => ({ ...document.data(), id: document.id } as MentorAssignment));
+    const assignmentKeysByMentee = new Map<string, string[]>();
+    for (const assignment of assignments) {
+      const keys = assignmentKeysByMentee.get(assignment.menteeUid) ?? [];
+      keys.push(assignment.id);
+      assignmentKeysByMentee.set(assignment.menteeUid, keys);
+    }
     const mentors = mentorsSnapshot.docs
       .map(document => ({ id: document.id, ...document.data() } as AdminMentor));
     const matches = matchesSnapshot.docs.map(document => ({ ...document.data(), id: document.id } as Match));
@@ -83,6 +89,8 @@ export class AdminService {
           mentorName: mentor?.mentorFullName ?? null,
           mentorEmail: mentor?.mentorEmail ?? null,
           lastLoginAt: usersById.get(mentee.id)?.['lastLoginAt'],
+          firstLoginAt: usersById.get(mentee.id)?.['firstLoginAt'],
+          assignedMentorKeys: assignmentKeysByMentee.get(mentee.id) ?? [],
           selectionStatus: mentee.selectedMentorKey !== undefined ? 'selected' : 'waiting'
         };
       });
@@ -192,7 +200,7 @@ export class AdminService {
         transaction.get(assignmentRef)
       ]);
       const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeId' | 'mentorKey'> | undefined;
-      const mentee = menteeSnapshot.data() as Pick<AdminMentee, 'selectedMatchId' | 'selectedMentorKey'> | undefined;
+      const mentee = menteeSnapshot.data() as AdminMentee | undefined;
 
       if (!storedMatch || storedMatch.menteeId !== menteeUid || storedMatch.mentorKey !== match.mentorKey) {
         throw new Error('The match no longer belongs to this mentee.');
@@ -212,7 +220,8 @@ export class AdminService {
         selectedMatchId: match.id,
         selectedMentorKey: match.mentorKey,
         selectedMentorRank: match.rank,
-        selectedAt
+        selectedAt,
+        ...(mentee && 'firstSelectionAt' in mentee ? {} : { firstSelectionAt: selectedAt })
       });
       transaction.update(matchRef, { decision: 'selected' });
     });

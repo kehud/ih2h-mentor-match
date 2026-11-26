@@ -14,7 +14,7 @@ import { AuthService } from '../../services/auth.service';
 import { AdminService } from '../../services/admin.service';
 import { LanguageService } from '../../services/language.service';
 
-type MenteeSortKey = 'name' | 'status' | 'lastLoginAt' | 'selectedAt' | 'selectedRank';
+type MenteeSortKey = 'name' | 'status' | 'lastLoginAt' | 'selectedAt' | 'selectedRank' | 'createdAt';
 type SortDirection = 'asc' | 'desc';
 
 @Component({
@@ -33,6 +33,7 @@ export class AdminComponent implements OnInit {
   dashboard: AdminDashboard | null = null;
   activeView: 'mentees' | 'mentors' = 'mentees';
   searchTerm = '';
+  cohortFilter: string | null | undefined;
   selectedFilter: 'all' | 'waiting' | 'selected' = 'all';
   mentorSearchTerm = '';
   mentorFilter: 'all' | 'available' | 'assigned' = 'all';
@@ -81,6 +82,32 @@ export class AdminComponent implements OnInit {
     return value ? this.formatSelectedAt(value) : 'Never logged in';
   }
 
+  getCohort(row: AdminMenteeRow): string | null {
+    return typeof row.cohort === 'string' ? row.cohort.trim() || null : null;
+  }
+
+  get cohortStats() {
+    const byCohort = new Map<string | null, {
+      cohort: string | null; total: number; loggedIn: number; selected: number; assigned: number;
+    }>();
+    for (const row of this.dashboard?.rows ?? []) {
+      const cohort = this.getCohort(row);
+      const stats = byCohort.get(cohort) ?? { cohort, total: 0, loggedIn: 0, selected: 0, assigned: 0 };
+      stats.total++;
+      if (this.getDate(row.lastLoginAt) || this.getDate(row.firstLoginAt)) stats.loggedIn++;
+      if (row.selectionStatus === 'selected') stats.selected++;
+      if (row.assignedMentorKeys?.length) stats.assigned++;
+      byCohort.set(cohort, stats);
+    }
+    return [...byCohort.values()].sort((left, right) =>
+      left.cohort === null ? 1 : right.cohort === null ? -1 : left.cohort.localeCompare(right.cohort)
+    );
+  }
+
+  formatCreatedAt(value: unknown): string {
+    return this.getDate(value)?.toLocaleDateString(this.languageService.language()) ?? '—';
+  }
+
   get filteredRows(): AdminMenteeRow[] {
     if (!this.dashboard) {
       return [];
@@ -89,19 +116,21 @@ export class AdminComponent implements OnInit {
     const searchTerm = this.searchTerm.trim().toLocaleLowerCase();
 
     const rows = this.dashboard.rows.filter(row => {
+      const matchesCohort = this.cohortFilter === undefined || this.getCohort(row) === this.cohortFilter;
       const matchesFilter = this.selectedFilter === 'all'
         || row.selectionStatus === this.selectedFilter;
       const searchableText = [
         this.getMenteeName(row),
         row.email,
         row.mentorName,
-        row.mentorEmail
+        row.mentorEmail,
+        this.getCohort(row)
       ]
         .filter(Boolean)
         .join(' ')
         .toLocaleLowerCase();
 
-      return matchesFilter && (!searchTerm || searchableText.includes(searchTerm));
+      return matchesCohort && matchesFilter && (!searchTerm || searchableText.includes(searchTerm));
     });
 
     return rows.sort((left, right) => this.compareMenteeRows(left, right));
@@ -182,7 +211,9 @@ export class AdminComponent implements OnInit {
       const XLSX = await import('xlsx');
       const workbook = XLSX.utils.book_new();
       const menteesSheet = XLSX.utils.aoa_to_sheet([
-        ['Mentee', 'Mentee email', 'Status', 'Selected mentor', 'Mentor email', 'Selected rank', 'Selected at', 'Last login'],
+        ['Mentee', 'Mentee email', 'Status', 'Selected mentor', 'Mentor email', 'Selected rank', 'Selected at', 'Last login',
+          this.languageService.t('adminCohort'), this.languageService.t('adminAccountCreated'),
+          this.languageService.t('adminFirstLogin'), this.languageService.t('adminFirstSelection')],
         ...this.filteredRows.map(row => [
           this.getMenteeName(row),
           row.email,
@@ -191,7 +222,11 @@ export class AdminComponent implements OnInit {
           row.mentorEmail ?? '',
           row.selectionStatus === 'selected' ? row.selectedMentorRank ?? '' : '',
           this.getDate(row.selectedAt) ?? '',
-          this.getDate(row.lastLoginAt) ?? 'Never logged in'
+          this.getDate(row.lastLoginAt) ?? 'Never logged in',
+          this.getCohort(row) ?? '',
+          this.getDate(row.createdAt) ?? '',
+          this.getDate(row.firstLoginAt) ?? '',
+          this.getDate(row.firstSelectionAt) ?? ''
         ])
       ]);
       const mentorsSheet = XLSX.utils.aoa_to_sheet([
@@ -217,7 +252,7 @@ export class AdminComponent implements OnInit {
         ])
       ]);
 
-      this.configureExportSheet(menteesSheet, [22, 28, 12, 24, 28, 15, 22, 22]);
+      this.configureExportSheet(menteesSheet, [22, 28, 12, 24, 28, 15, 22, 22, 18, 20, 26, 26]);
       this.configureExportSheet(mentorsSheet, [28, 28, 12, 24, 28, 22]);
       this.configureExportSheet(recentSelectionsSheet, [22, 28, 24, 28, 15, 22]);
       XLSX.utils.book_append_sheet(workbook, menteesSheet, 'Mentees');
@@ -521,6 +556,11 @@ export class AdminComponent implements OnInit {
       const mentor = dashboard.mentorRows.find(row => row.id === mentorKey);
 
       if (mentee) {
+        const assignedKeys = new Set(mentee.assignedMentorKeys);
+        if (isAssigned) assignedKeys.add(mentorKey);
+        else assignedKeys.delete(mentorKey);
+        mentee.assignedMentorKeys = [...assignedKeys];
+
         const wasSelected = mentee.selectionStatus === 'selected';
         mentee.selectionStatus = isAssigned ? 'selected' : 'waiting';
         mentee.selectedMatchId = isAssigned ? matchId : undefined;
@@ -571,6 +611,15 @@ export class AdminComponent implements OnInit {
       case 'status':
         comparison = left.selectionStatus.localeCompare(right.selectionStatus);
         break;
+      case 'createdAt': {
+        const leftDate = this.getDate(left.createdAt);
+        const rightDate = this.getDate(right.createdAt);
+        if (!leftDate || !rightDate) {
+          return Number(!leftDate) - Number(!rightDate) || this.getMenteeName(left).localeCompare(this.getMenteeName(right));
+        }
+        comparison = leftDate.getTime() - rightDate.getTime();
+        break;
+      }
       case 'lastLoginAt':
         comparison = this.getTimestampMillis(left.lastLoginAt) - this.getTimestampMillis(right.lastLoginAt);
         break;
@@ -592,13 +641,11 @@ export class AdminComponent implements OnInit {
   }
 
   private getDate(value: unknown): Date | null {
-    if (!value || typeof value !== 'object' || !('toDate' in value)) {
-      return null;
-    }
-
-    const date = (value as { toDate: () => Date }).toDate();
-
-    return Number.isNaN(date.getTime()) ? null : date;
+    const date = value instanceof Date ? value :
+      value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function'
+        ? value.toDate()
+        : null;
+    return date instanceof Date && Number.isFinite(date.getTime()) ? date : null;
   }
 
   private configureExportSheet(sheet: import('xlsx').WorkSheet, widths: number[]): void {

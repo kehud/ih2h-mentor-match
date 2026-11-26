@@ -55,6 +55,13 @@ service cloud.firestore {
                   .data.decision == 'pending';
     }
 
+    function preservesFirstEvent(field) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([field])
+             || (!(field in resource.data)
+                 && field in request.resource.data
+                 && request.resource.data[field] == request.time);
+    }
+
     // Users can read their own record; admins can list role records for the
     // dashboard's mentee exclusion and last-login display.
     match /users/{userId} {
@@ -66,7 +73,8 @@ service cloud.firestore {
                     && request.auth.uid == userId
                     && request.resource.data.diff(resource.data)
                          .affectedKeys()
-                         .hasOnly(['lastLoginAt'])
+                         .hasOnly(['lastLoginAt', 'firstLoginAt'])
+                    && preservesFirstEvent('firstLoginAt')
                     && request.resource.data.lastLoginAt == request.time;
       allow create, delete: if false;
     }
@@ -84,7 +92,8 @@ service cloud.firestore {
                           && !('selectedMentorKey' in resource.data)
                           && request.resource.data.diff(resource.data)
                                .affectedKeys()
-                               .hasOnly(['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'])
+                               .hasOnly(['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt', 'firstSelectionAt'])
+                          && preservesFirstEvent('firstSelectionAt')
                           && request.resource.data.keys()
                                .hasAll(['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'])
                           && hasFinalSelection(menteeId, request.resource.data.selectedMentorKey, request.resource.data.selectedMatchId)
@@ -107,7 +116,8 @@ service cloud.firestore {
                         && !('selectedMentorKey' in resource.data)
                         && request.resource.data.diff(resource.data)
                              .affectedKeys()
-                             .hasOnly(['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'])
+                             .hasOnly(['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt', 'firstSelectionAt'])
+                        && preservesFirstEvent('firstSelectionAt')
                         && request.resource.data.keys()
                              .hasAll(['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'])
                         && hasFinalSelection(request.auth.uid, request.resource.data.selectedMentorKey, request.resource.data.selectedMatchId)

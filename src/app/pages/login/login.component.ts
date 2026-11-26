@@ -1,7 +1,7 @@
 import { Component, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
-import { Firestore, doc, getDoc, serverTimestamp, updateDoc } from '@angular/fire/firestore';
+import { Firestore, doc, runTransaction, serverTimestamp } from '@angular/fire/firestore';
 
 import { AuthService } from '../../services/auth.service';
 import { LanguageService } from '../../services/language.service';
@@ -42,9 +42,9 @@ export class LoginComponent {
         this.password
       );
 
-      await this.recordLastLogin(user.uid);
+      const role = await this.recordLogin(user.uid);
       await this.waitForBrandedTransition();
-      await this.router.navigateByUrl(await this.getPostLoginRoute(user.uid));
+      await this.router.navigateByUrl(role === 'admin' ? '/admin' : '/matches');
     } catch (error: any) {
       console.error('Login failed:', error);
 
@@ -77,24 +77,21 @@ export class LoginComponent {
     }
   }
 
-  private async getPostLoginRoute(uid: string): Promise<string> {
-    try {
-      const userSnapshot = await getDoc(doc(this.firestore, `users/${uid}`));
-      const role = userSnapshot.data()?.['role'];
-
-      if (role === 'admin' || role === 'mentee') {
-        this.authService.rememberRole(uid, role);
-      }
-
-      return role === 'admin' ? '/admin' : '/matches';
-    } catch {
-      return '/matches';
-    }
-  }
-
-  private async recordLastLogin(uid: string): Promise<void> {
-    await updateDoc(doc(this.firestore, `users/${uid}`), {
-      lastLoginAt: serverTimestamp()
+  private async recordLogin(uid: string): Promise<unknown> {
+    const userRef = doc(this.firestore, `users/${uid}`);
+    const role = await runTransaction(this.firestore, async transaction => {
+      const snapshot = await transaction.get(userRef);
+      const timestamp = serverTimestamp();
+      transaction.update(userRef, {
+        lastLoginAt: timestamp,
+        ...('firstLoginAt' in (snapshot.data() ?? {}) ? {} : { firstLoginAt: timestamp })
+      });
+      return snapshot.get('role');
     });
+
+    if (role === 'admin' || role === 'mentee') {
+      this.authService.rememberRole(uid, role);
+    }
+    return role;
   }
 }

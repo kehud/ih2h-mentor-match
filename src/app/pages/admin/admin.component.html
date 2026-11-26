@@ -100,10 +100,48 @@
           <span>{{ filteredRows.length }} of {{ dashboard.totalMentees }} shown</span>
         </div>
 
-        <div class="table-controls">
+        @let cohorts = cohortStats;
+        @if (cohorts.length) {
+          <div class="table-scroll cohort-overview">
+            <table class="cohort-table">
+              <caption>{{ languageService.t('adminCohortStats') }}</caption>
+              <thead>
+                <tr>
+                  <th scope="col">{{ languageService.t('adminCohort') }}</th>
+                  <th scope="col">{{ languageService.t('adminTotalMentees') }}</th>
+                  <th scope="col">{{ languageService.t('adminLoggedIn') }}</th>
+                  <th scope="col">{{ languageService.t('adminSelected') }}</th>
+                  <th scope="col">{{ languageService.t('adminAssigned') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (stats of cohorts; track stats.cohort) {
+                  <tr>
+                    <th scope="row"><bdi>{{ stats.cohort ?? languageService.t('adminUnspecifiedCohort') }}</bdi></th>
+                    <td>{{ stats.total }}</td>
+                    <td>{{ stats.loggedIn }}</td>
+                    <td>{{ stats.selected }}</td>
+                    <td>{{ stats.assigned }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+
+        <div class="table-controls mentee-controls">
           <label class="search-field" for="mentee-search">
             <span>Search</span>
             <input id="mentee-search" type="search" [(ngModel)]="searchTerm" placeholder="Mentee, email, or mentor" autocomplete="off">
+          </label>
+          <label class="search-field cohort-field" for="mentee-cohort">
+            <span>{{ languageService.t('adminCohort') }}</span>
+            <select id="mentee-cohort" [(ngModel)]="cohortFilter">
+              <option [ngValue]="undefined">{{ languageService.t('adminAllCohorts') }}</option>
+              @for (stats of cohorts; track stats.cohort) {
+                <option [ngValue]="stats.cohort">{{ stats.cohort ?? languageService.t('adminUnspecifiedCohort') }}</option>
+              }
+            </select>
           </label>
           <div class="filter-group" role="group" aria-label="Filter by selection status">
             <button type="button" [class.is-active]="selectedFilter === 'all'" (click)="setFilter('all')">All</button>
@@ -114,11 +152,16 @@
         </div>
 
         @if (filteredRows.length) {
-          <div class="table-scroll" style="overflow-x: hidden">
-            <table class="mentees-table" style="min-width: 0; overflow-wrap: anywhere">
+          <p class="first-event-note" id="first-event-note">{{ languageService.t('adminFirstEventNote') }}</p>
+          <div class="table-scroll mentee-scroll">
+            <table class="mentees-table" aria-describedby="first-event-note">
               <thead>
                 <tr>
                   <th scope="col"><button class="sort-button" type="button" (click)="toggleMenteeSort('name')">Mentee <span>{{ sortIndicator('name') }}</span></button></th>
+                  <th scope="col">{{ languageService.t('adminCohort') }}</th>
+                  <th scope="col" [attr.aria-sort]="menteeSortKey === 'createdAt' ? (menteeSortDirection === 'asc' ? 'ascending' : 'descending') : null">
+                    <button class="sort-button" type="button" (click)="toggleMenteeSort('createdAt')">{{ languageService.t('adminAccountCreated') }} <span>{{ sortIndicator('createdAt') }}</span></button>
+                  </th>
                   <th scope="col"><button class="sort-button" type="button" (click)="toggleMenteeSort('status')">Status <span>{{ sortIndicator('status') }}</span></button></th>
                   <th scope="col">Selected mentor</th>
                   <th scope="col">Mentor email</th>
@@ -134,6 +177,8 @@
                       <strong>{{ getMenteeName(row) }}</strong>
                       <small>{{ row.email }}</small>
                     </td>
+                    <td><bdi>{{ getCohort(row) ?? languageService.t('adminUnspecifiedCohort') }}</bdi></td>
+                    <td><time>{{ formatCreatedAt(row.createdAt) }}</time></td>
                     <td><span class="status" [class.waiting]="row.selectionStatus === 'waiting'">{{ row.selectionStatus }}</span></td>
                     <td>{{ row.mentorName ?? '—' }}</td>
                     <td>
@@ -146,8 +191,18 @@
                         —
                       }
                     </td>
-                    <td>{{ formatSelectedAt(row.selectedAt) }}</td>
-                    <td>{{ formatLastLogin(row.lastLoginAt) }}</td>
+                    <td>
+                      <time>{{ formatSelectedAt(row.selectedAt) }}</time>
+                      @if (row.firstSelectionAt) {
+                        <small>{{ languageService.t('adminFirstSelection') }} · <time>{{ formatSelectedAt(row.firstSelectionAt) }}</time></small>
+                      }
+                    </td>
+                    <td>
+                      <time>{{ formatLastLogin(row.lastLoginAt) }}</time>
+                      @if (row.firstLoginAt) {
+                        <small>{{ languageService.t('adminFirstLogin') }} · <time>{{ formatSelectedAt(row.firstLoginAt) }}</time></small>
+                      }
+                    </td>
                     <td>
                       <button class="refresh-button" type="button" [attr.aria-expanded]="expandedTop5MenteeId === row.id" (click)="toggleTop5(row.id)">
                         {{ expandedTop5MenteeId === row.id ? 'Hide Top 5' : 'View Top 5' }}
@@ -156,7 +211,7 @@
                   </tr>
                   @if (expandedTop5MenteeId === row.id) {
                     <tr class="top-five-detail-row" [class.is-opening]="openingTop5MenteeId === row.id" [class.is-closing]="closingTop5MenteeId === row.id">
-                      <td colspan="7">
+                      <td colspan="9">
                         <section class="recent-card top-five-panel" [attr.aria-label]="'Top 5 matches for ' + getMenteeName(row)">
                           <div class="top-five-content">
                             <div class="section-heading top-five-heading">

@@ -21,6 +21,8 @@ export interface AdminMenteeRow extends AdminMentee {
   mentorName: string | null;
   mentorEmail: string | null;
   lastLoginAt?: unknown;
+  firstLoginAt?: unknown;
+  assignedMentorKeys: string[];
   selectionStatus: 'selected' | 'waiting';
 }
 

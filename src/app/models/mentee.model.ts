@@ -7,5 +7,8 @@ export interface Mentee {
   selectedMentorKey?: string;
   selectedMentorRank?: number;
   selectedAt?: unknown;
+  firstSelectionAt?: unknown;
+  cohort?: string;
+  createdAt?: unknown;
   feedbackActionCount?: number;
 }

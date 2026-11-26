@@ -2,6 +2,9 @@
   "firestore": {
     "rules": "firestore.rules"
   },
+  "emulators": {
+    "auth": { "port": 9099 }
+  },
   "hosting": {
     "public": "dist/ih2h-mentor-match/browser",
     "ignore": [

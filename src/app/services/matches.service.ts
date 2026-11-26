@@ -180,7 +180,7 @@ export class MatchesService {
         transaction,
         matchSnapshot.data() as Partial<Match> | undefined,
         assignmentSnapshot.exists(),
-        menteeSnapshot.data() as { selectedMentorKey?: string } | undefined,
+        menteeSnapshot.data() as { selectedMentorKey?: string; firstSelectionAt?: unknown } | undefined,
         user.uid,
         mentorKey,
         matchId,
@@ -257,7 +257,7 @@ export class MatchesService {
     transaction: Transaction,
     match: Partial<Match> | undefined,
     assignmentExists: boolean,
-    mentee: { selectedMentorKey?: string } | undefined,
+    mentee: { selectedMentorKey?: string; firstSelectionAt?: unknown } | undefined,
     menteeUid: string,
     mentorKey: string,
     matchId: string,
@@ -292,7 +292,8 @@ export class MatchesService {
       selectedMatchId: matchId,
       selectedMentorKey: mentorKey,
       selectedMentorRank: match.rank,
-      selectedAt: selectionTimestamp
+      selectedAt: selectionTimestamp,
+      ...(mentee && 'firstSelectionAt' in mentee ? {} : { firstSelectionAt: selectionTimestamp })
     }, { merge: true });
     transaction.update(matchRef, { decision: 'selected' });
   }

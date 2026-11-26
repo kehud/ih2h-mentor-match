@@ -97,3 +97,92 @@ Deployment steps (not performed as part of this change):
 4. Reload the Admin Panel, verify removal with an admin account, and confirm
    selected/assigned matches remain blocked. No import, migration, Cloud Functions,
    new indexes, or billing-plan change is required.
+
+## Incremental match import
+
+The importer reads the first worksheet of the same bilingual match export used by
+the app. The optional columns `menteeName` and `cohort` apply to every row for that
+mentee. Enter a consistent value wherever the column is filled in. Older bilingual
+exports may omit both columns. For a newly created account, an omitted name or
+cohort produces a blank CSV cell. When provisioning a missing profile for an
+existing account, the Auth display name takes precedence.
+
+Run from the repository root with the existing `MENTOR_KEY_SECRET` in your
+environment. Keep this secret stable because it determines mentor identity.
+
+```sh
+node --env-file=.env scripts/import-matches.mjs /path/to/matches_output.xlsx --dry-run
+npm run test:import
+npm run test:rules
+npm test -- --watch=false --browsers=ChromeHeadless
+```
+
+The dry run validates the workbook offline and counts normalized mentees and
+duplicate match rows. It does not estimate live account or match counts. The
+emulator tests require the Firebase CLI and Java on PATH. To try a workbook
+against both emulators in a disposable demo project, run:
+
+```sh
+firebase emulators:exec --only auth,firestore --project demo-mentor-import \
+  'node --env-file=.env scripts/import-matches.mjs /path/to/matches_output.xlsx'
+```
+
+After separate approval for a live import, pass `--live` with both emulator
+host variables unset. The importer checks the Admin service account project
+against `.firebaserc`. Set `GOOGLE_APPLICATION_CREDENTIALS` to override the
+existing repository-local service account path.
+
+The importer appends missing matches and creates missing UID-keyed documents.
+It fills an absent cohort and reports conflicting stored cohorts, occupied ranks,
+and the five-match limit in its JSON summary. It preserves existing account
+creation, login and selection fields. Invalid workbook rows stop the import
+before any writes. Runtime errors are reported per mentee, and any errors or
+conflicts produce a nonzero exit status.
+
+The summary gives the path to any credentials CSV under the Git-ignored
+`private/import-*` directory. The CSV and pending recovery files are restricted
+to the local user. Keep the same local directory and rerun the same workbook
+after a partial failure. Pending credentials are written before requesting Auth
+creation and recovered only when the UID matches. Local export records coordinate
+concurrent runs and retries. Keep those records in the output directory even
+after removing a credentials CSV. A retry can finish an interrupted export
+using its original filename, and the summary lists any CSVs it publishes.
+Once the CSV is durable, the pending credential record is removed. Keep the
+CSV secure and remove it when it is no longer needed.
+
+## Reset passwords for a credentials CSV
+
+Run from the repository root. The script uses only Firebase Authentication.
+It verifies every distinct normalized email before resetting any password.
+The input's password column is ignored. Optional name and cohort values are
+copied from the first row for each email. For an email with a spreadsheet
+escape prefix, enter its exact address in the input CSV.
+
+```sh
+# Validate CSV structure and emails offline.
+node scripts/reset-passwords.mjs /path/to/credentials.csv --dry-run
+
+# With a seeded local Auth emulator, verify accounts without resetting them.
+FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 GCLOUD_PROJECT=demo-mentor-reset \
+  node scripts/reset-passwords.mjs /path/to/test-credentials.csv --dry-run
+
+# With the same local Auth emulator, reset the listed test accounts.
+FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 GCLOUD_PROJECT=demo-mentor-reset \
+  node scripts/reset-passwords.mjs /path/to/test-credentials.csv
+
+npm run test:reset-passwords
+```
+
+After approval for a live reset, unset both Firebase emulator host variables
+and add `--live`. Add both `--live` and `--dry-run` for read-only account
+verification. The configured Admin credential must match `.firebaserc` and
+have permission to read and update Auth users.
+
+The final CSV is written under the Git-ignored `private/reset-*` directory
+once all targets have succeeded. After a partial failure, rerun with the same
+unmodified input file, Firebase target, and local directory. The script skips
+confirmed updates and retries uncertain updates with the same prepared
+passwords. It rejects an Auth account that changed UIDs between runs. Reusing
+an already completed input is a no-op. Use the newly generated CSV as input
+for a later rotation and avoid overlapping different batches for the same
+accounts.

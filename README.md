@@ -74,7 +74,7 @@ The importer replaces only the affected mentees' matches and upserts mentor
 metadata, so older directory entries intentionally remain. No mentor cleanup or
 migration is needed. Refresh the Admin Panel after importing matches.
 
-Each dashboard refresh reads matches once and reuses that snapshot for Top 5
+Each dashboard refresh reads matches once and reuses that snapshot for Top 3
 and reason details. Successful removals update both caches and the displayed
 mentor match count without another query. Deletion still uses a transaction to
 check the current match, mentee selection, and mentor assignment, regardless of

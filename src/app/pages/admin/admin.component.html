@@ -167,7 +167,7 @@
                   <th scope="col">Mentor email</th>
                   <th scope="col"><button class="sort-button" type="button" (click)="toggleMenteeSort('selectedAt')">Selected at <span>{{ sortIndicator('selectedAt') }}</span></button></th>
                   <th scope="col"><button class="sort-button" type="button" (click)="toggleMenteeSort('lastLoginAt')">Last login <span>{{ sortIndicator('lastLoginAt') }}</span></button></th>
-                  <th scope="col">Top 5</th>
+                  <th scope="col">Top 3</th>
                 </tr>
               </thead>
               <tbody>
@@ -205,21 +205,21 @@
                     </td>
                     <td>
                       <button class="refresh-button" type="button" [attr.aria-expanded]="expandedTop5MenteeId === row.id" (click)="toggleTop5(row.id)">
-                        {{ expandedTop5MenteeId === row.id ? 'Hide Top 5' : 'View Top 5' }}
+                        {{ expandedTop5MenteeId === row.id ? 'Hide Top 3' : 'View Top 3' }}
                       </button>
                     </td>
                   </tr>
                   @if (expandedTop5MenteeId === row.id) {
                     <tr class="top-five-detail-row" [class.is-opening]="openingTop5MenteeId === row.id" [class.is-closing]="closingTop5MenteeId === row.id">
                       <td colspan="9">
-                        <section class="recent-card top-five-panel" [attr.aria-label]="'Top 5 matches for ' + getMenteeName(row)">
+                        <section class="recent-card top-five-panel" [attr.aria-label]="'Top 3 matches for ' + getMenteeName(row)">
                           <div class="top-five-content">
                             <div class="section-heading top-five-heading">
-                              <strong>Top 5 matches</strong>
+                              <strong>Top 3 matches</strong>
                               <span>Details shown on demand</span>
                             </div>
                             @if (isTop5Loading(row.id)) {
-                              <p class="top-five-state">Loading Top 5 matches…</p>
+                              <p class="top-five-state">Loading Top 3 matches…</p>
                             } @else if (getTop5Matches(row.id); as topMatches) {
                               @if (topMatches.length) {
                                 <div class="top-five-scroll" style="overflow-x: auto">
@@ -269,7 +269,7 @@
                                 <p class="top-five-state">No matches are available for this mentee.</p>
                               }
                             } @else if (hasTop5LoadError(row.id)) {
-                              <p class="top-five-state" role="alert">Unable to load this mentee’s Top 5. Close and reopen to try again.</p>
+                              <p class="top-five-state" role="alert">Unable to load this mentee’s Top 3. Close and reopen to try again.</p>
                             }
                             @if (top5StatusError) {
                               <p class="top-five-state" role="alert">{{ top5StatusError }}</p>

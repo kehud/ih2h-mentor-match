@@ -98,11 +98,13 @@ Deployment steps (not performed as part of this change):
    selected/assigned matches remain blocked. No import, migration, Cloud Functions,
    new indexes, or billing-plan change is required.
 
-## Incremental match import
+## Replace matches by mentee email
 
-The importer reads the first worksheet of the same bilingual match export used by
-the app. The optional columns `menteeName` and `cohort` apply to every row for that
-mentee. Enter a consistent value wherever the column is filled in. Older bilingual
+The importer validates every nonempty worksheet against the bilingual match export
+format before making any writes. It groups rows across sheets by trimmed,
+lowercased mentee email and collapses identical duplicates. The optional columns
+`menteeName` and `cohort` apply to every row for that mentee. Enter a consistent
+value wherever the column is filled in. Older bilingual
 exports may omit both columns. For a newly created account, an omitted name or
 cohort produces a blank CSV cell. When provisioning a missing profile for an
 existing account, the Auth display name takes precedence.
@@ -117,27 +119,41 @@ npm run test:rules
 npm test -- --watch=false --browsers=ChromeHeadless
 ```
 
-The dry run validates the workbook offline and counts normalized mentees and
-duplicate match rows. It does not estimate live account or match counts. The
-emulator tests require the Firebase CLI and Java on PATH. To try a workbook
-against both emulators in a disposable demo project, run:
+With no Firebase target, `--dry-run` validates the workbook offline and reports
+counts for mentees, incoming matches, and duplicates. Counts that depend on saved
+data are `null`. Run with both local emulators to preview the actual changes
+against their data. Remove `--dry-run` to apply them. The emulator tests require
+the Firebase CLI and Java on PATH.
 
 ```sh
 firebase emulators:exec --only auth,firestore --project demo-mentor-import \
-  'node --env-file=.env scripts/import-matches.mjs /path/to/matches_output.xlsx'
+  'node --env-file=.env scripts/import-matches.mjs /path/to/matches_output.xlsx --dry-run'
 ```
 
-After separate approval for a live import, pass `--live` with both emulator
-host variables unset. The importer checks the Admin service account project
-against `.firebaserc`. Set `GOOGLE_APPLICATION_CREDENTIALS` to override the
-existing repository-local service account path.
+Pass `--live` with both emulator host variables unset to target the configured
+Firebase project. Combine `--live` with `--dry-run` for a read-only preview. The
+importer checks the Admin service account project against `.firebaserc`. Set
+`GOOGLE_APPLICATION_CREDENTIALS` to override the repository-local service account
+path. Obtain approval before applying a live import.
 
-The importer appends missing matches and creates missing UID-keyed documents.
-It fills an absent cohort and reports conflicting stored cohorts, occupied ranks,
-and the five-match limit in its JSON summary. It preserves existing account
-creation, login and selection fields. Invalid workbook rows stop the import
-before any writes. Runtime errors are reported per mentee, and any errors or
-conflicts produce a nonzero exit status.
+Each imported mentee gets the workbook's complete match set in one Firestore
+transaction. Existing ranks can be reused. The transaction clears the current
+selection and removes all assignment records owned by that mentee, including
+orphaned records. It preserves the first selection timestamp and other profile
+data, including the stored cohort. Existing Auth accounts, UIDs, and passwords are
+reused. Missing accounts and missing UID-keyed profiles are provisioned as before.
+Mentees absent from the workbook retain their matches, selections, and assignments.
+
+The import and connected preview report `replacedMentees` (existing match sets
+that change), `replacedMatches` (documents rewritten at the same ID),
+`deletedMatches`, `addedMatches`, and `existingMatches` (identical documents).
+`resetSelections` counts profiles cleared and `resetAssignments` counts assignment
+documents removed. Repeating an import with the same workbook and no intervening
+changes leaves match and selection state intact.
+
+An existing cohort that differs from the workbook appears as a conflict. The
+match replacement still applies and the stored cohort is preserved. Runtime
+errors are reported per mentee. Errors and conflicts produce a nonzero exit status.
 
 The summary gives the path to any credentials CSV under the Git-ignored
 `private/import-*` directory. The CSV and pending recovery files are restricted

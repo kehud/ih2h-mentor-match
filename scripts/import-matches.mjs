@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHmac, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import XLSX from 'xlsx';
 import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, Timestamp } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, Timestamp } from 'firebase-admin/firestore';
 
 import {
   csvCell, digest, ensurePrivateDirectory, findUser, generatePassword, initializeScriptFirebase,
@@ -79,19 +80,30 @@ function timestamp(value, date1904) {
 
 function readWorkbook(input, secret) {
   const workbook = XLSX.readFile(input);
-  const sheet = workbook.Sheets[workbook.SheetNames[0]];
-  const [headers = []] = sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1 }) : [];
+  const result = { groups: new Map(), errors: [], duplicates: 0 };
+  for (const name of workbook.SheetNames) {
+    const sheet = workbook.Sheets[name];
+    const [headers] = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+    if (!headers) continue;
+    const prefix = workbook.SheetNames.length > 1 ? `Sheet "${name}", ` : '';
+    readWorksheet(sheet, headers, workbook.Workbook?.WBProps?.date1904, secret, prefix, result);
+  }
+  if (!result.groups.size && !result.errors.length) {
+    result.errors.push('The workbook contains no match rows');
+  }
+  return result;
+}
+
+function readWorksheet(sheet, headers, date1904, secret, prefix, result) {
+  const { groups, errors } = result;
   const missing = requiredColumns.filter(column => !headers.includes(column));
-  const errors = [];
-  const groups = new Map();
-  let duplicates = 0;
-  if (missing.length) errors.push(`Missing columns: ${missing.join(', ')}`);
-  if (new Set(headers).size !== headers.length) errors.push('Duplicate column headers');
-  if (errors.length) return { groups, errors, duplicates };
+  const duplicateHeaders = new Set(headers).size !== headers.length;
+  if (missing.length) errors.push(`${prefix}Missing columns: ${missing.join(', ')}`);
+  if (duplicateHeaders) errors.push(`${prefix}Duplicate column headers`);
+  if (missing.length || duplicateHeaders) return;
   const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
-  if (!rows.length) errors.push('The workbook contains no match rows');
   for (const row of rows) {
-    const line = row.__rowNum__ + 1;
+    const line = `${prefix}Row ${row.__rowNum__ + 1}`;
     try {
       const email = normalizeEmail(row.menteeEmail, 'menteeEmail');
       const mentorEmail = normalizeEmail(row.mentorEmail, 'mentorEmail');
@@ -124,7 +136,7 @@ function readWorkbook(input, secret) {
         mentorInterests: localized('mentorInterests', array),
         reasons: localized('reasons', array),
         matchedAreas: localized('matchedAreas', array),
-        generatedAt: timestamp(row.generatedAt, workbook.Workbook?.WBProps?.date1904)
+        generatedAt: timestamp(row.generatedAt, date1904)
       };
       const name = String(row.menteeName ?? '').trim().replace(/\s+/g, ' ');
       const cohort = String(row.cohort ?? '').trim();
@@ -135,7 +147,7 @@ function readWorkbook(input, secret) {
       }
       for (const [field, value] of Object.entries({ name, cohort })) {
         if (value && group[field] && group[field] !== value) {
-          throw new Error(`Conflicting mentee ${field} (first row ${group.line})`);
+          throw new Error(`Conflicting mentee ${field} (first seen at ${group.line})`);
         }
         group[field] ||= value;
       }
@@ -143,19 +155,18 @@ function readWorkbook(input, secret) {
       const prior = group.rows.get(mentorKey);
       if (prior) {
         if (JSON.stringify(prior.candidate) !== JSON.stringify(candidate)) {
-          throw new Error(`Conflicting match for the same mentor (row ${prior.line})`);
+          throw new Error(`Conflicting match for the same mentor (see ${prior.line})`);
         }
-        duplicates++;
+        result.duplicates++;
         continue;
       }
       const sameRank = [...group.rows.values()].find(entry => entry.candidate.match.rank === rank);
-      if (sameRank) throw new Error(`Conflicting rank (row ${sameRank.line})`);
+      if (sameRank) throw new Error(`Conflicting rank (see ${sameRank.line})`);
       group.rows.set(mentorKey, { line, candidate });
     } catch (error) {
-      errors.push(`Row ${line}: ${error.message}`);
+      errors.push(`${line}: ${error.message}`);
     }
   }
-  return { groups, errors, duplicates };
 }
 
 async function provision(auth, group, file) {
@@ -200,64 +211,87 @@ async function provision(auth, group, file) {
   return { user, created, attempt };
 }
 
-async function importMentee(db, group, user) {
+const selectionFields = ['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'];
+
+function matchChanges(count = 0) {
+  return {
+    replacedMentees: count, replacedMatches: count, deletedMatches: count, addedMatches: count,
+    existingMatches: count, resetSelections: count, resetAssignments: count
+  };
+}
+
+async function importMentee(db, group, user, dryRun) {
   const uid = user.uid;
   const userRef = db.doc(`users/${uid}`);
   const menteeRef = db.doc(`mentees/${uid}`);
   const matches = db.collection('matches');
   return db.runTransaction(async transaction => {
-    const [role, mentee, existing] = await Promise.all([
+    const [role, mentee, existing, assignments] = await Promise.all([
       transaction.get(userRef), transaction.get(menteeRef),
-      transaction.get(matches.where('menteeId', '==', uid))
+      transaction.get(matches.where('menteeId', '==', uid)),
+      transaction.get(db.collection('mentorAssignments').where('menteeUid', '==', uid))
     ]);
+    const changes = matchChanges();
     const conflicts = [];
     const storedCohort = mentee.get('cohort');
     if (group.cohort && storedCohort !== undefined && storedCohort !== group.cohort) {
       conflicts.push('Existing cohort differs from workbook');
     }
     if (role.exists && role.get('role') !== 'mentee') {
-      return { added: 0, existing: 0, conflicts: [...conflicts, 'Existing role is not mentee'] };
+      conflicts.push('Existing role is not mentee');
+      return { changes, conflicts };
     }
-    const mentorKeys = new Set(existing.docs.map(doc => doc.get('mentorKey')));
-    const ranks = new Set(existing.docs.map(doc => doc.get('rank')));
-    // Treat a selection reference as occupied even if its match is missing.
-    if (mentee.get('selectedMentorKey')) mentorKeys.add(mentee.get('selectedMentorKey'));
-    if (mentee.get('selectedMentorRank')) ranks.add(mentee.get('selectedMentorRank'));
-    const additions = [];
-    let unchanged = 0;
-    for (const { candidate } of group.rows.values()) {
-      const { match, mentor } = candidate;
-      if (mentorKeys.has(match.mentorKey)) {
-        unchanged++;
-        continue;
+
+    const existingById = new Map(existing.docs.map(doc => [doc.id, doc]));
+    const incoming = [...group.rows.values()].map(({ candidate: { match, mentor } }) => {
+      const ref = matches.doc(digest(JSON.stringify([uid, match.mentorKey])));
+      const stored = existingById.get(ref.id);
+      existingById.delete(ref.id);
+      return { ref, stored, data: { ...match, menteeId: uid }, mentor };
+    });
+    const mentorDocs = await transaction.getAll(
+      ...incoming.map(({ data }) => db.doc(`adminMentors/${data.mentorKey}`))
+    );
+    const clearedFields = selectionFields.filter(field => mentee.get(field) !== undefined);
+    changes.resetSelections = Number(clearedFields.length > 0);
+    changes.resetAssignments = assignments.size;
+    changes.deletedMatches = existingById.size;
+
+    if (!dryRun) {
+      if (!role.exists) transaction.create(userRef, { email: group.email, role: 'mentee' });
+      if (!mentee.exists) {
+        const [firstName = '', ...lastNames] = (user.displayName || group.name).trim().split(/\s+/);
+        transaction.create(menteeRef, {
+          email: group.email, firstName, lastName: lastNames.join(' '), status: 'active',
+          createdAt: Timestamp.fromDate(new Date(user.metadata.creationTime)),
+          ...(group.cohort ? { cohort: group.cohort } : {})
+        });
+      } else if (clearedFields.length) {
+        transaction.update(menteeRef, Object.fromEntries(
+          clearedFields.map(field => [field, FieldValue.delete()])
+        ));
       }
-      if (ranks.has(match.rank) || existing.size + additions.length >= 5) {
-        conflicts.push(`Cannot add rank ${match.rank}: occupied rank or five-match limit`);
-        continue;
+      for (const doc of assignments.docs) transaction.delete(doc.ref);
+      for (const doc of existingById.values()) transaction.delete(doc.ref);
+    }
+
+    for (const [index, { ref, stored, data, mentor }] of incoming.entries()) {
+      const mentorDoc = mentorDocs[index];
+      if (!dryRun && !mentorDoc.exists) transaction.create(mentorDoc.ref, mentor);
+      if (!stored) {
+        changes.addedMatches++;
+        if (!dryRun) transaction.create(ref, data);
+      } else if (!isDeepStrictEqual(stored.data(), data)) {
+        changes.replacedMatches++;
+        if (!dryRun) transaction.set(ref, data);
+      } else {
+        changes.existingMatches++;
       }
-      additions.push({ match, mentor, ref: db.doc(`adminMentors/${match.mentorKey}`) });
     }
-    const mentorDocs = additions.length
-      ? await transaction.getAll(...additions.map(addition => addition.ref))
-      : [];
-    if (!role.exists) transaction.create(userRef, { email: group.email, role: 'mentee' });
-    if (!mentee.exists) {
-      const [firstName = '', ...lastNames] = (user.displayName || group.name).trim().split(/\s+/);
-      transaction.create(menteeRef, {
-        email: group.email, firstName, lastName: lastNames.join(' '), status: 'active',
-        createdAt: Timestamp.fromDate(new Date(user.metadata.creationTime)),
-        ...(group.cohort ? { cohort: group.cohort } : {})
-      });
-    } else if (group.cohort && storedCohort === undefined) {
-      transaction.update(menteeRef, { cohort: group.cohort });
-    }
-    for (const [index, { match, mentor, ref }] of additions.entries()) {
-      if (!mentorDocs[index].exists) transaction.create(ref, mentor);
-      const id = digest(JSON.stringify([uid, match.mentorKey]));
-      transaction.create(matches.doc(id), { ...match, menteeId: uid });
-    }
-    return { added: additions.length, existing: unchanged, conflicts };
-  });
+    changes.replacedMentees = Number(existing.size > 0 &&
+      (changes.deletedMatches + changes.replacedMatches + changes.addedMatches > 0));
+    return { changes, conflicts };
+  }, { readOnly: dryRun });
 }
 
 function* exportCredentials(output, candidates) {
@@ -311,30 +345,45 @@ function* exportCredentials(output, candidates) {
 
 export async function runImport({ input, secret, auth, db, output, dryRun = false }) {
   const { groups, errors, duplicates } = readWorkbook(input, secret);
+  const offline = dryRun && (!auth || !db);
+  const initialCount = offline ? null : 0;
   const summary = {
-    dryRun, mentees: groups.size, duplicates, createdUsers: 0, existingUsers: 0,
-    recoveredCredentials: 0, addedMatches: 0, existingMatches: 0, conflicts: [], errors
+    dryRun, offline, mentees: groups.size, duplicates,
+    incomingMatches: [...groups.values()].reduce((count, group) => count + group.rows.size, 0),
+    createdUsers: initialCount, existingUsers: initialCount, recoveredCredentials: 0,
+    ...matchChanges(initialCount), conflicts: [], errors
   };
-  if (dryRun || errors.length) return summary;
+  if (offline || errors.length) return summary;
 
-  ensurePrivateDirectory(output);
+  if (!dryRun) ensurePrivateDirectory(output);
   const credentials = [];
   for (const group of groups.values()) {
-    const file = path.join(output, `pending-${digest(group.email)}.json`);
-    let stage = 'Auth provisioning';
+    let stage = dryRun ? 'Auth lookup' : 'Auth provisioning';
     try {
-      const { user, created, attempt } = await provision(auth, group, file);
-      if (created) summary.createdUsers++;
-      else summary.existingUsers++;
-      if (attempt) {
-        credentials.push({ pending: path.basename(file), uid: attempt.uid });
-        if (!created) summary.recoveredCredentials++;
+      let user;
+      if (dryRun) {
+        user = await findUser(auth, group.email);
+        if (!user) {
+          summary.createdUsers++;
+          summary.addedMatches += group.rows.size;
+          continue;
+        }
+        summary.existingUsers++;
+      } else {
+        const pending = `pending-${digest(group.email)}.json`;
+        const provisioned = await provision(auth, group, path.join(output, pending));
+        user = provisioned.user;
+        if (provisioned.created) summary.createdUsers++;
+        else summary.existingUsers++;
+        if (provisioned.attempt) {
+          credentials.push({ pending, uid: user.uid });
+          if (!provisioned.created) summary.recoveredCredentials++;
+        }
       }
-      stage = 'Firestore import';
-      const result = await importMentee(db, group, user);
-      summary.addedMatches += result.added;
-      summary.existingMatches += result.existing;
-      summary.conflicts.push(...result.conflicts.map(message => ({ email: group.email, message })));
+      stage = dryRun ? 'Firestore preview' : 'Firestore import';
+      const { changes, conflicts } = await importMentee(db, group, user, dryRun);
+      for (const [key, count] of Object.entries(changes)) summary[key] += count;
+      summary.conflicts.push(...conflicts.map(message => ({ email: group.email, message })));
     } catch (error) {
       summary.errors.push({ email: group.email, stage, code: error.code ?? 'unknown' });
     }
@@ -359,13 +408,15 @@ async function main() {
   const live = args.includes('--live');
   const secret = process.env.MENTOR_KEY_SECRET;
   if (files.length !== 1 || args.some(arg => arg.startsWith('--') && !['--dry-run', '--live'].includes(arg))) {
-    throw new Error('Usage: npm run import-matches -- <workbook.xlsx> [--dry-run | --live]');
+    throw new Error('Usage: npm run import-matches -- <workbook.xlsx> [--dry-run] [--live]');
   }
   if (!secret) throw new Error('MENTOR_KEY_SECRET is required');
   const options = { input: files[0], secret, dryRun };
+  const connected = !dryRun || live ||
+    process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST;
   let app;
   try {
-    if (!dryRun) {
+    if (connected) {
       const firebase = initializeScriptFirebase({ live, requireFirestore: true, demoProject: 'demo-mentor-import' });
       app = firebase.app;
       const { target } = firebase;

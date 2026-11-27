@@ -9,6 +9,7 @@ import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { runImport } from './import-matches.mjs';
+import { digest } from './firebase-script-utils.mjs';
 
 assert.match(process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1):\d+$/);
 assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1):\d+$/);
@@ -34,10 +35,11 @@ function row(menteeEmail, mentorEmail = 'mentor@example.test') {
   };
 }
 
-function workbook(label, rows) {
+function workbook(label, rows, extraRows) {
   const input = path.join(root, `${label}.xlsx`);
   const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(rows));
+  XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(rows), 'Matches');
+  if (extraRows) XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(extraRows), 'More matches');
   XLSX.writeFile(book, input);
   return { input, secret, db, auth, output: path.join(root, label) };
 }
@@ -53,48 +55,93 @@ async function assertCanSignIn(email, password) {
   assert.ok(response.ok, 'The Auth emulator should accept the account password');
 }
 
-test('add ten accounts while three existing mentees, selections and assignments remain untouched', async () => {
-  const oldRows = [];
-  const refs = [];
-  const authBefore = [];
+test('replace imported mentees’ matches and reset selections while provisioning new accounts', async () => {
   const stamp = Timestamp.fromMillis(1730000000000);
+  const mentorKey = email => `m_${createHmac('sha256', secret).update(email).digest('hex')}`;
+  const keptEmail = 'retained-mentor@example.test';
+  const otherEmail = 'other-mentor@example.test';
+  const keptKey = mentorKey(keptEmail);
+  const otherKey = mentorKey(otherEmail);
+  const keptId = digest(JSON.stringify(['old-0', keptKey]));
+  const oldRows = [
+    { ...row('old-0@example.test', keptEmail), rank: 2, decision: 'liked' },
+    { ...row('old-1@example.test', otherEmail), cohort: 'conflict' }
+  ];
+  const extraRow = row(' OLD-0@EXAMPLE.TEST ', 'replacement@example.test');
+  const authBefore = [];
+  const protectedRefs = [];
+  const activeProfiles = [];
+  const staleRefs = [];
   for (let i = 0; i < 3; i++) {
     const uid = `old-${i}`;
     const email = `${uid}@example.test`;
-    const mentorEmail = `old-mentor-${i}@example.test`;
-    const mentorKey = `m_${createHmac('sha256', secret).update(mentorEmail).digest('hex')}`;
-    const matchId = `legacy-${i}`;
+    const selectedKey = [keptKey, otherKey, otherKey][i];
+    const matchId = i === 0 ? keptId : `legacy-${i}`;
     authBefore.push((await auth.createUser({ uid, email, password: 'existing-password', displayName: 'Original' })).toJSON());
-    const docs = {
-      [`users/${uid}`]: { role: 'mentee', firstLoginAt: stamp, lastLoginAt: stamp },
-      [`mentees/${uid}`]: { email, cohort: 'original', createdAt: stamp, firstSelectedAt: stamp,
-        selectedAt: stamp, selectedMatchId: matchId, selectedMentorKey: mentorKey, selectedMentorRank: 1 },
-      [`matches/${matchId}`]: { menteeId: uid, mentorKey, rank: 1, decision: 'selected' },
-      [`mentorAssignments/${mentorKey}`]: { menteeUid: uid, assignedAt: stamp },
-      [`adminMentors/${mentorKey}`]: { mentorEmail, mentorFullName: 'Original Mentor' }
-    };
-    for (const [document, data] of Object.entries(docs)) {
-      const ref = db.doc(document);
-      await ref.create(data);
-      refs.push(ref);
-    }
-    if (i < 2) oldRows.push({ ...row(email, mentorEmail), cohort: i === 0 ? 'original' : 'conflict' });
+    const role = db.doc(`users/${uid}`);
+    const profile = db.doc(`mentees/${uid}`);
+    const match = db.doc(`matches/${matchId}`);
+    await role.create({ role: 'mentee', firstLoginAt: stamp, lastLoginAt: stamp });
+    await profile.create({
+      email, cohort: i === 0 ? 'test cohort' : 'original', firstName: 'Original', status: 'inactive',
+      createdAt: stamp, firstSelectionAt: stamp, feedbackActionCount: 4,
+      ...(i === 1 ? { selectedMentorKey: selectedKey, selectedAt: null } : {
+        selectedAt: stamp, selectedMatchId: matchId, selectedMentorKey: selectedKey, selectedMentorRank: 1
+      })
+    });
+    await match.create({
+      menteeId: uid, mentorKey: i === 1 ? 'removed-mentor' : selectedKey,
+      rank: 1, decision: 'selected', legacyField: true
+    });
+    protectedRefs.push(role);
+    if (i === 2) protectedRefs.push(profile, match);
+    else activeProfiles.push(profile);
+    if (i === 1) staleRefs.push(match);
   }
-  const before = await db.getAll(...refs);
+  const extraLegacy = db.doc('matches/extra-legacy');
+  await extraLegacy.create({ menteeId: 'old-0', mentorKey: keptKey, rank: 5, decision: 'passed' });
+  staleRefs.push(extraLegacy);
+  for (const [key, uid] of [[keptKey, 'old-0'], ['orphaned-assignment', 'old-1'], [otherKey, 'old-2']]) {
+    const ref = db.doc(`mentorAssignments/${key}`);
+    await ref.create({ menteeUid: uid, assignedAt: stamp });
+    (uid === 'old-2' ? protectedRefs : staleRefs).push(ref);
+  }
+  const mentor = db.doc(`adminMentors/${keptKey}`);
+  await mentor.create({ mentorEmail: keptEmail, mentorFullName: 'Original Mentor' });
+  protectedRefs.push(mentor);
+
+  const before = await db.getAll(...protectedRefs);
+  const profilesBefore = await db.getAll(...activeProfiles);
   const newRows = Array.from({ length: 10 }, (_, i) => row(`new-${i}@example.test`));
   const duplicate = { ...newRows[0], menteeEmail: ' NEW-0@EXAMPLE.TEST ', mentorEmail: ' MENTOR@EXAMPLE.TEST ' };
-  const options = workbook('main', [...oldRows, ...newRows, duplicate]);
+  const options = workbook('main', [...oldRows, ...newRows, duplicate], [extraRow]);
+  const offline = await runImport({ input: options.input, secret, dryRun: true });
+  assert.equal(offline.offline, true);
+  assert.equal(offline.incomingMatches, 13);
+  assert.equal(offline.deletedMatches, null);
   const dryRun = await runImport({ ...options, dryRun: true });
+  assert.equal(dryRun.offline, false);
+  assert.deepEqual(dryRun.errors, []);
   assert.equal(dryRun.duplicates, 1);
   assert.equal(fs.existsSync(options.output), false);
   await assert.rejects(auth.getUserByEmail(newRows[0].menteeEmail), { code: 'auth/user-not-found' });
+  for (const [index, profile] of (await db.getAll(...activeProfiles)).entries()) {
+    assert.ok(profile.updateTime.isEqual(profilesBefore[index].updateTime));
+  }
+  assert.ok((await db.getAll(...staleRefs)).every(doc => doc.exists));
+  assert.equal((await db.doc(`matches/${keptId}`).get()).get('decision'), 'selected');
 
   const summary = await runImport(options);
   assert.deepEqual(summary.errors, []);
-  assert.equal(summary.conflicts.length, 1);
-  assert.equal(summary.createdUsers, 10);
-  assert.equal(summary.existingUsers, 2);
-  assert.equal(summary.addedMatches, 10);
+  assert.deepEqual(summary.conflicts, [{ email: 'old-1@example.test', message: 'Existing cohort differs from workbook' }]);
+  const totals = {
+    createdUsers: 10, existingUsers: 2, replacedMentees: 2, replacedMatches: 1,
+    deletedMatches: 2, addedMatches: 12, existingMatches: 0, resetSelections: 2, resetAssignments: 2
+  };
+  for (const [key, count] of Object.entries(totals)) {
+    assert.equal(dryRun[key], count, `dry run: ${key}`);
+    assert.equal(summary[key], count, key);
+  }
   assert.equal(summary.duplicates, 1);
   assert.equal(fs.statSync(summary.credentialsFile).mode & 0o777, 0o600);
   const csv = fs.readFileSync(summary.credentialsFile, 'utf8');
@@ -115,26 +162,46 @@ test('add ten accounts while three existing mentees, selections and assignments 
   assert.equal(newMentee.get('cohort'), 'test cohort');
   assert.equal(newMentee.get('createdAt').toMillis(), Date.parse(newUser.metadata.creationTime));
 
+  assert.ok((await db.getAll(...staleRefs)).every(doc => !doc.exists));
+  const imported = [];
+  for (const [index, profile] of (await db.getAll(...activeProfiles)).entries()) {
+    const { selectedMatchId, selectedMentorKey, selectedMentorRank, selectedAt, ...preserved } =
+      profilesBefore[index].data();
+    assert.deepEqual(profile.data(), preserved);
+    const matches = await db.collection('matches').where('menteeId', '==', profile.id).orderBy('rank').get();
+    assert.deepEqual(matches.docs.map(doc => [doc.get('mentorKey'), doc.get('rank'), doc.get('decision')]),
+      index === 0 ? [[mentorKey(extraRow.mentorEmail), 1, 'pending'], [keptKey, 2, 'liked']]
+        : [[otherKey, 1, 'pending']]);
+    assert.ok(matches.docs.every(doc => doc.get('legacyField') === undefined));
+    imported.push(profile, ...matches.docs);
+  }
+
   const repeat = await runImport(options);
   assert.deepEqual(repeat.errors, []);
-  assert.equal(repeat.addedMatches, 0);
-  assert.equal(repeat.createdUsers, 0);
+  for (const key of ['addedMatches', 'deletedMatches', 'replacedMatches', 'replacedMentees',
+    'resetSelections', 'resetAssignments', 'createdUsers']) assert.equal(repeat[key], 0, key);
+  assert.equal(repeat.existingMatches, 13);
   assert.equal(repeat.credentialsFile, undefined);
-  const afterDocs = await db.getAll(...refs);
-  for (const [index, doc] of afterDocs.entries()) {
-    assert.deepEqual(doc.data(), before[index].data(), doc.ref.path);
-    assert.ok(doc.updateTime.isEqual(before[index].updateTime), doc.ref.path);
+  const unchanged = [...before, ...imported];
+  for (const [index, doc] of (await db.getAll(...unchanged.map(snapshot => snapshot.ref))).entries()) {
+    assert.deepEqual(doc.data(), unchanged[index].data(), doc.ref.path);
+    assert.ok(doc.updateTime.isEqual(unchanged[index].updateTime), doc.ref.path);
   }
-  for (const user of authBefore) assert.deepEqual((await auth.getUser(user.uid)).toJSON(), user);
+  for (const user of authBefore) {
+    assert.deepEqual((await auth.getUser(user.uid)).toJSON(), user);
+    await assertCanSignIn(user.email, 'existing-password');
+  }
 });
 
 test('conflicting or malformed rows stop all provisioning before writes', async () => {
   const candidate = row('invalid-batch@example.test');
   const other = { ...row('bad-score@example.test'), matchScore: '' };
-  const result = await runImport(workbook('invalid', [candidate, { ...candidate, matchScore: 10 }, other]));
+  const options = workbook('invalid', [candidate], [{ ...candidate, matchScore: 10 }, other]);
+  const result = await runImport(options);
   assert.equal(result.errors.length, 2);
-  assert.match(result.errors[0], /^Row 3: Conflicting/);
-  assert.match(result.errors[1], /^Row 4: Invalid matchScore/);
+  assert.match(result.errors[0], /^Sheet "More matches", Row 2: Conflicting/);
+  assert.match(result.errors[1], /^Sheet "More matches", Row 3: Invalid matchScore/);
+  assert.equal(fs.existsSync(options.output), false);
   await assert.rejects(auth.getUserByEmail(candidate.menteeEmail), { code: 'auth/user-not-found' });
 });
 
@@ -154,8 +221,47 @@ test('reuse an existing Auth UID and backfill missing documents from original ac
   const withCohort = workbook('backfill', [row(email)]);
   assert.deepEqual((await runImport(withCohort)).errors, []);
   const updated = await profile.ref.get();
-  assert.deepEqual(updated.data(), { ...profile.data(), cohort });
+  assert.deepEqual(updated.data(), profile.data());
+  assert.ok(updated.updateTime.isEqual(profile.updateTime));
   await assertCanSignIn(email, 'original-secret');
+});
+
+test('a failed replacement leaves the old matches, selection, and assignment together', async () => {
+  const email = 'atomic-replacement@example.test';
+  const uid = 'atomic-replacement';
+  await auth.createUser({ uid, email, password: 'existing-password' });
+  const profile = db.doc(`mentees/${uid}`);
+  const oldMatch = db.doc('matches/atomic-legacy');
+  const assignment = db.doc('mentorAssignments/atomic-mentor');
+  const role = db.doc(`users/${uid}`);
+  await role.create({ role: 'mentee' });
+  await profile.create({ email, selectedMatchId: oldMatch.id, selectedMentorKey: assignment.id });
+  await oldMatch.create({ menteeId: uid, mentorKey: assignment.id, rank: 1, decision: 'selected' });
+  await assignment.create({ menteeUid: uid });
+  const refs = [profile, oldMatch, assignment];
+  const before = await db.getAll(...refs);
+
+  const options = workbook('atomic-replacement', [row(email)]);
+  const faultyDb = Object.create(db);
+  faultyDb.runTransaction = (callback, options) => db.runTransaction(async transaction => {
+    await callback(transaction);
+    throw Object.assign(new Error('injected failure before commit'), { code: 'injected' });
+  }, options);
+  const failed = await runImport({ ...options, db: faultyDb });
+  assert.deepEqual(failed.errors, [{ email, stage: 'Firestore import', code: 'injected' }]);
+  assert.equal(failed.addedMatches, 0);
+  for (const [index, doc] of (await db.getAll(...refs)).entries()) {
+    assert.deepEqual(doc.data(), before[index].data());
+    assert.ok(doc.updateTime.isEqual(before[index].updateTime));
+  }
+  assert.equal((await db.collection('matches').where('menteeId', '==', uid).get()).size, 1);
+
+  const retry = await runImport(options);
+  assert.deepEqual(retry.errors, []);
+  assert.equal(retry.deletedMatches, 1);
+  assert.equal(retry.addedMatches, 1);
+  assert.equal(retry.resetSelections, 1);
+  assert.equal(retry.resetAssignments, 1);
 });
 
 test('continue after a Firestore failure and safely retry the already-created account', async () => {
@@ -219,6 +325,28 @@ test('concurrent runs reuse the winning UID and add each match once', async () =
   assert.equal((await db.collection('matches').where('menteeId', '==', user.uid).get()).size, 1);
 });
 
+test('concurrent replacements for an existing mentee commit one complete match set', async () => {
+  const email = 'concurrent-replacements@example.test';
+  const uid = 'concurrent-replacements';
+  await auth.createUser({ uid, email, password: 'existing-password' });
+  await db.doc(`users/${uid}`).create({ role: 'mentee' });
+  await db.doc(`mentees/${uid}`).create({ email });
+  const first = workbook('replacement-first', [
+    { ...row(email, 'first-a@example.test'), matchScore: 90 },
+    { ...row(email, 'first-b@example.test'), rank: 2, matchScore: 80 }
+  ]);
+  const second = workbook('replacement-second', [
+    { ...row(email, 'second-a@example.test'), matchScore: 70 },
+    { ...row(email, 'second-b@example.test'), rank: 2, matchScore: 60 }
+  ]);
+  const results = await Promise.all([runImport(first), runImport(second)]);
+  assert.deepEqual(results.flatMap(result => result.errors), []);
+  const matches = await db.collection('matches').where('menteeId', '==', uid).orderBy('rank').get();
+  assert.equal(matches.size, 2);
+  const scores = matches.docs.map(doc => doc.get('matchScore'));
+  assert.deepEqual(scores, scores[0] === 90 ? [90, 80] : [70, 60]);
+});
+
 test('concurrent imports sharing one output directory publish credentials only once', async () => {
   const email = 'shared-directory@example.test';
   const options = workbook('shared-directory', [row(email)]);
@@ -226,11 +354,11 @@ test('concurrent imports sharing one output directory publish credentials only o
   let release;
   const ready = new Promise(resolve => { release = resolve; });
   const wrappedDb = Object.create(db);
-  wrappedDb.runTransaction = async callback => {
+  wrappedDb.runTransaction = async (...args) => {
     // Both imports have observed the same pending credentials before export.
     if (++arrivals === 2) release();
     await ready;
-    return db.runTransaction(callback);
+    return db.runTransaction(...args);
   };
   const results = await Promise.all([
     runImport({ ...options, db: wrappedDb }),

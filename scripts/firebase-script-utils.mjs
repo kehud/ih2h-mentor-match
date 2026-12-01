@@ -127,7 +127,7 @@ export function generatePassword() {
   // Reject candidates missing a character class so valid passwords are uniformly random.
   let password;
   do {
-    password = Array.from({ length: 12 }, () => passwordAlphabet[randomInt(passwordAlphabet.length)]).join('');
+    password = Array.from({ length: 24 }, () => passwordAlphabet[randomInt(passwordAlphabet.length)]).join('');
   } while (!passwordGroups.every(group => [...password].some(character => group.includes(character))));
   return password;
 }

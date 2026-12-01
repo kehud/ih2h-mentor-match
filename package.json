@@ -10,7 +10,7 @@
     "test:rules": "firebase emulators:exec --only firestore --project demo-match-removal \"node --test scripts/test-*.mjs\"",
     "import-matches": "node scripts/import-matches.mjs",
     "test:import": "firebase emulators:exec --only auth,firestore --project demo-mentor-import \"node --test scripts/import-emulator.test.mjs\"",
-    "test:reset-passwords": "firebase emulators:exec --only auth --project demo-mentor-reset \"node --test scripts/reset-passwords-emulator.test.mjs\""
+    "test:reset-passwords": "firebase emulators:exec --only auth,firestore --project demo-mentor-reset \"node --test scripts/reset-passwords-emulator.test.mjs\""
   },
   "prettier": {
     "printWidth": 100,

@@ -1,6 +1,6 @@
 import { Component, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { Firestore, doc, runTransaction, serverTimestamp } from '@angular/fire/firestore';
 
 import { AuthService } from '../../services/auth.service';
@@ -9,7 +9,7 @@ import { LanguageService } from '../../services/language.service';
 @Component({
   selector: 'app-login',
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, RouterLink],
   templateUrl: './login.component.html',
   styleUrl: './login.component.scss'
 })
@@ -19,6 +19,8 @@ export class LoginComponent {
   private readonly router = inject(Router);
   readonly languageService = inject(LanguageService);
 
+  passwordSetupComplete = this.router.getCurrentNavigation()?.extras.state?.['passwordSetupComplete'] === true;
+
   email = '';
   password = '';
 
@@ -27,6 +29,7 @@ export class LoginComponent {
   private loadingStartedAt = 0;
 
   async login(): Promise<void> {
+    this.passwordSetupComplete = false;
     if (!this.email || !this.password) {
       this.errorMessage = this.languageService.t('emailAndPasswordRequired');
       return;
@@ -36,17 +39,19 @@ export class LoginComponent {
     this.loadingStartedAt = Date.now();
     this.errorMessage = '';
 
+    let signedIn = false;
     try {
       const user = await this.authService.login(
         this.email.trim(),
         this.password
       );
 
+      signedIn = true;
       const role = await this.recordLogin(user.uid);
       await this.waitForBrandedTransition();
       await this.router.navigateByUrl(role === 'admin' ? '/admin' : '/matches');
     } catch (error: any) {
-      console.error('Login failed:', error);
+      if (signedIn) await this.authService.logout().catch(() => {});
 
       switch (error?.code) {
         case 'auth/invalid-credential':
@@ -65,6 +70,7 @@ export class LoginComponent {
           this.errorMessage = this.languageService.t('loginFailed');
       }
     } finally {
+      this.password = '';
       this.loading = false;
     }
   }

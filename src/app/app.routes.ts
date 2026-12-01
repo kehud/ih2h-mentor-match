@@ -20,6 +20,15 @@ export const routes: Routes = [
         .then(m => m.LoginComponent)
   },
   {
+    path: 'password-setup',
+    loadComponent: () => import('./pages/password-setup/password-setup.component').then(m => m.PasswordSetupComponent)
+  },
+  {
+    path: 'forgot-password',
+    data: { requestPassword: true },
+    loadComponent: () => import('./pages/password-setup/password-setup.component').then(m => m.PasswordSetupComponent)
+  },
+  {
     path: 'matches',
     canActivate: [authGuard],
     loadComponent: () =>

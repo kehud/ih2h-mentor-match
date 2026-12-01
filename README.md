@@ -155,50 +155,142 @@ An existing cohort that differs from the workbook appears as a conflict. The
 match replacement still applies and the stored cohort is preserved. Runtime
 errors are reported per mentee. Errors and conflicts produce a nonzero exit status.
 
-The summary gives the path to any credentials CSV under the Git-ignored
-`private/import-*` directory. The CSV and pending recovery files are restricted
-to the local user. Keep the same local directory and rerun the same workbook
-after a partial failure. Pending credentials are written before requesting Auth
-creation and recovered only when the UID matches. Local export records coordinate
-concurrent runs and retries. Keep those records in the output directory even
-after removing a credentials CSV. A retry can finish an interrupted export
-using its original filename, and the summary lists any CSVs it publishes.
-Once the CSV is durable, the pending credential record is removed. Keep the
-CSV secure and remove it when it is no longer needed.
+The summary lists any onboarding CSVs under the Git-ignored
+`private/import-*` directory. They contain `name,email,cohort`. Only newly
+provisioned accounts receive an onboarding row. Their initial random passwords
+are held in owner-only pending files during import recovery and cleared after
+the export is durable. Keep the local import directory when retrying an
+interrupted import. Its existing match replacement behavior still applies.
 
-## Reset passwords for a credentials CSV
+## Password setup and recovery
 
-Run from the repository root. The script uses only Firebase Authentication.
-It verifies every distinct normalized email before resetting any password.
-The input's password column is ignored. Optional name and cohort values are
-copied from the first row for each email. For an email with a spreadsheet
-escape prefix, enter its exact address in the input CSV.
+The app supports Firebase Auth action codes at
+`https://mentor-mentee-mvp.web.app/password-setup`. The Hebrew/English screen
+verifies the code, asks for a new password twice, and sends the user back to
+sign in. Gmail messages go directly to this screen using a Firebase Admin
+SDK reset code. **Forgot password?** uses Firebase's built-in reset email
+and default Firebase-hosted handler. Use it to request a replacement when
+a Gmail setup link expires or has already been used.
+
+Before enabling this flow in a Firebase project:
+
+- Configure Authentication's password policy in **Require** mode with at least
+  eight characters, a lowercase letter, and a digit. Leave forced upgrade at
+  sign-in disabled if you need to preserve existing passwords.
+- Put the updated Firestore rules in place before running administrative
+  resets. The reset script depends on these rules to reject ID tokens that
+  were already issued when the reset started.
+
+See [Firebase password policy](https://firebase.google.com/docs/auth/web/password-auth)
+and [Firebase password recovery](https://firebase.google.com/docs/auth/web/manage-users#send_a_password_reset_email).
+The app uses Firebase Hosting and Authentication on Spark. No email template
+configuration change is required.
+
+## Administrative password resets
+
+Use a CSV with an `email` column and optional `name` and `cohort` columns.
+Legacy password columns are ignored. All distinct accounts are checked before
+resetting any password.
 
 ```sh
-# Validate CSV structure and emails offline.
-node scripts/reset-passwords.mjs /path/to/credentials.csv --dry-run
+# Offline CSV check
+node scripts/reset-passwords.mjs /path/to/input.csv --dry-run
 
-# With a seeded local Auth emulator, verify accounts without resetting them.
-FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 GCLOUD_PROJECT=demo-mentor-reset \
-  node scripts/reset-passwords.mjs /path/to/test-credentials.csv --dry-run
-
-# With the same local Auth emulator, reset the listed test accounts.
-FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 GCLOUD_PROJECT=demo-mentor-reset \
-  node scripts/reset-passwords.mjs /path/to/test-credentials.csv
-
+# Local integration test with both emulators
 npm run test:reset-passwords
+
+# Live operator command, after enabling the updated Firestore rules
+node scripts/reset-passwords.mjs /path/to/input.csv --live
 ```
 
-After approval for a live reset, unset both Firebase emulator host variables
-and add `--live`. Add both `--live` and `--dry-run` for read-only account
-verification. The configured Admin credential must match `.firebaserc` and
-have permission to read and update Auth users.
+The script blocks Firestore access during the reset, rotates the password to an
+undisclosed random value, and revokes Firebase refresh tokens. Firestore
+requires a password sign-in after the recorded revocation second. The account
+UID and its login history, profile, selections, and assignments stay intact.
+Once complete, pass the generated owner-only `private/reset-*/setup-*/credentials.csv`
+to the Gmail mailer. This CSV contains reset IDs and no passwords.
 
-The final CSV is written under the Git-ignored `private/reset-*` directory
-once all targets have succeeded. After a partial failure, rerun with the same
-unmodified input file, Firebase target, and local directory. The script skips
-confirmed updates and retries uncertain updates with the same prepared
-passwords. It rejects an Auth account that changed UIDs between runs. Reusing
-an already completed input is a no-op. Use the newly generated CSV as input
-for a later rotation and avoid overlapping different batches for the same
-accounts.
+After a partial failure, retry with the same input bytes and local output
+directory. For a process that was interrupted and left `in-progress.lock`,
+first verify every process using that batch has stopped, then remove only
+that lock and retry. Until recovery succeeds, an in-progress account stays
+blocked. Keep the local batch records. Use a distinct input file for a
+deliberate later reset. A completed legacy batch remains a no-op, and a
+pending legacy batch requires an explicitly new input file.
+
+## Send setup and reset emails locally
+
+Use Node.js 22 or newer. Enable the Gmail API and create a **Desktop app**
+OAuth client. If Google consent is in Testing, add the sender as a test user.
+Live mode also uses the existing Firebase Admin service account setup
+(`GOOGLE_APPLICATION_CREDENTIALS` or the app's default private JSON file).
+
+```sh
+mkdir -p -m 700 private private/gmail
+chmod 700 private private/gmail
+install -m 600 /path/to/downloaded-client.json private/gmail/credentials.json
+
+# Offline validation. This is also the default with a CSV alone.
+node scripts/send-welcome-emails.mjs private/import-example/credentials-example.csv --dry-run
+
+# Send a synthetic email with an inert link to your own mailbox.
+node scripts/send-welcome-emails.mjs --test you@gmail.com
+
+# Use the importer CSV for welcomes or the reset script CSV for resets.
+node scripts/send-welcome-emails.mjs private/import-example/credentials-example.csv --live --from you@gmail.com
+
+# Run the local tests with mocked Google requests.
+node --test scripts/send-welcome-emails.test.mjs
+```
+
+Open the printed Google consent URL on first send and select the sender
+mailbox. OAuth requests only `gmail.send` and saves its refresh token under
+`private/gmail/`. Both send modes use the specified Gmail mailbox. Test
+mode accepts no CSV and never calls Firebase. Live mode generates one-time
+setup links using Firebase Admin. Welcome and reset emails contain no
+passwords. Use owner-only CSV files under `private/` (`0600` files and
+`0700` directories).
+
+Keep `private/gmail/deliveries/` between runs. An address has one welcome
+delivery record and a separate record for each administrative reset ID.
+Each test invocation gets a fresh delivery ID.
+The tool skips past production attempts and rejects reset IDs that are still pending
+or have been superseded. If a recipient needs another valid link after Gmail
+accepted a message, direct them to **Forgot password?**. Logs show CSV
+record numbers, message IDs, and outcomes. They omit passwords, action links,
+and tokens.
+
+Check Gmail Sent by message ID before retrying an uncertain result. If you
+establish that the message was never sent, or resolve a definite Gmail
+rejection, stop any running mailers and remove only the corresponding
+`private/gmail/deliveries/<message-id-local-part>.json` record before retrying.
+Firebase link generation failures can be retried directly. Failed or uncertain
+deliveries and validation errors exit nonzero.
+
+### End-to-end Gmail setup-link test
+
+Use a dedicated Firebase test mailbox you control. From the repository root,
+validate the arguments offline, then provision the reserved UID
+`welcome-email-e2e` in the configured Firebase project.
+
+```sh
+node scripts/provision-welcome-test-account.mjs --email dedicated-test@example.com --dry-run
+node scripts/provision-welcome-test-account.mjs --email dedicated-test@example.com --live
+```
+
+Replace `dedicated-test@example.com` with your test mailbox. Live mode uses
+the existing Firebase Admin credentials. It creates only the reserved Auth
+account, leaves an existing matching account alone, and rejects collisions
+or existing app data. The random password is never printed. Use the setup
+link to choose a password.
+
+```sh
+node scripts/send-welcome-emails.mjs --test-live you@gmail.com
+```
+
+Replace `you@gmail.com` with the Gmail mailbox you authorize. The email is
+addressed only to that authenticated Gmail mailbox. The sign-in email shown
+inside the message is the dedicated Firebase account. Each invocation has a
+fresh delivery ID. Opening the link lets you test password setup and return to
+sign-in. The account has no mentee dashboard data. Use `--test` for an inert
+link without contacting Firebase.

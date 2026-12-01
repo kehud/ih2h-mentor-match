@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
+import { rotatePassword } from './password-reset-session.mjs';
 import {
   csvCell, digest, ensurePrivateDirectory, findUser, generatePassword, initializeScriptFirebase,
   normalizeEmail, privatePath, readAttempt, removeAttempt, syncDirectory, writeOnce
@@ -62,7 +65,7 @@ function errorCode(error) {
     : 'unknown';
 }
 
-export async function runPasswordReset({ input, auth, output, dryRun = false }) {
+export async function runPasswordReset({ input, auth, db, output, dryRun = false }) {
   const summary = { dryRun, targets: 0, duplicates: 0, verifiedUsers: 0, resetUsers: 0, alreadyReset: 0, errors: [] };
   let source;
   let parsed;
@@ -94,20 +97,42 @@ export async function runPasswordReset({ input, auth, output, dryRun = false }) 
   summary.verifiedUsers = verified.length;
   if (errors.length || dryRun) return summary;
 
-  const directory = path.join(output, digest(source));
+  if (!db) {
+    errors.push({ stage: 'Reset preflight', code: 'firestore-required' });
+    return summary;
+  }
+
+  const batchDigest = digest(source);
+  const legacyDirectory = path.join(output, batchDigest);
+  if (fs.existsSync(path.join(legacyDirectory, 'complete.json'))) {
+    return { ...summary, completed: true, alreadyReset: verified.length, legacyBatch: true };
+  }
+  if (fs.existsSync(path.join(legacyDirectory, 'pending.json'))) {
+    errors.push({ stage: 'Reset preflight', code: 'legacy-batch-pending' });
+    return summary;
+  }
+
+  const directory = path.join(output, `setup-${batchDigest}`);
   const planPath = path.join(directory, 'pending.json');
   const csvPath = path.join(directory, 'credentials.csv');
   const completed = path.join(directory, 'complete.json');
+  const lockPath = path.join(directory, 'in-progress.lock');
+  let locked = false;
   try {
     ensurePrivateDirectory(output);
     ensurePrivateDirectory(directory);
     syncDirectory(path.dirname(output));
     syncDirectory(output);
+    locked = writeOnce(lockPath, 'true');
+    if (!locked) {
+      errors.push({ stage: 'Local recovery or export', code: 'reset-batch-locked' });
+      return summary;
+    }
 
     if (!fs.existsSync(completed)) {
       let plan = readAttempt(planPath);
       if (!plan) {
-        const proposed = verified.map(user => ({ ...user, password: generatePassword() }));
+        const proposed = verified.map(user => ({ ...user, password: generatePassword(), resetId: randomUUID() }));
         writeOnce(planPath, JSON.stringify(proposed));
         plan = readAttempt(planPath);
       }
@@ -121,27 +146,27 @@ export async function runPasswordReset({ input, auth, output, dryRun = false }) 
         if (errors.length) return summary;
 
         const selected = verified.map(({ email }) => savedByEmail.get(email));
-        for (const { uid, email, password } of selected) {
+        for (const { uid, email, password, resetId } of selected) {
           const successPath = path.join(directory, `reset-${digest(uid)}.json`);
           if (fs.existsSync(completed) || fs.existsSync(successPath)) {
             summary.alreadyReset++;
             continue;
           }
           try {
-            await auth.updateUser(uid, { password });
+            const changed = await rotatePassword({ auth, db, uid, resetId, password });
             writeOnce(successPath, 'true');
-            summary.resetUsers++;
+            if (changed) summary.resetUsers++;
           } catch (error) {
             errors.push({ email, stage: 'Password reset', code: errorCode(error) });
           }
         }
         if (errors.length) return summary;
 
-        const rows = selected.map(({ name, email, password, cohort }) =>
-          [name, email, password, cohort].map(csvCell).join(',')
+        const rows = selected.map(({ name, email, cohort, resetId }) =>
+          [name, email, cohort, resetId].map(csvCell).join(',')
         );
         if (!fs.existsSync(completed)) {
-          writeOnce(csvPath, ['name,email,password,cohort', ...rows, ''].join('\r\n'));
+          writeOnce(csvPath, ['name,email,cohort,reset_id', ...rows, ''].join('\r\n'));
           writeOnce(completed, 'true');
         }
       }
@@ -154,6 +179,11 @@ export async function runPasswordReset({ input, auth, output, dryRun = false }) 
     if (fs.existsSync(csvPath)) summary.credentialsFile = csvPath;
   } catch (error) {
     errors.push({ stage: 'Local recovery or export', code: errorCode(error) });
+  } finally {
+    if (locked) {
+      removeAttempt(lockPath);
+      syncDirectory(directory);
+    }
   }
   return summary;
 }
@@ -177,9 +207,10 @@ async function main() {
   let app;
   try {
     if (live || !dryRun || process.env.FIREBASE_AUTH_EMULATOR_HOST) {
-      const firebase = initializeScriptFirebase({ live, requireFirestore: false, demoProject: 'demo-mentor-reset' });
+      const firebase = initializeScriptFirebase({ live, requireFirestore: !dryRun, demoProject: 'demo-mentor-reset' });
       app = firebase.app;
       options.auth = getAuth(app);
+      if (!dryRun) options.db = getFirestore(app);
       options.output = path.join(privatePath, `reset-${firebase.target}`);
     }
     const result = await runPasswordReset(options);
@@ -193,7 +224,7 @@ async function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(error => {
     const message = error.message;
-    const safeMessage = /^(Usage:|Unset both emulator hosts|Credential project does not match|Start the Firebase Auth emulator)/.test(message);
+    const safeMessage = /^(Usage:|Unset both emulator hosts|Credential project does not match|Start (?:both Firebase emulators|the Firebase Auth emulator))/.test(message);
     console.error(safeMessage ? message : `Password reset could not start (${errorCode(error)})`);
     process.exitCode = 1;
   });

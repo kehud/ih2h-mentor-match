@@ -5,12 +5,16 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import XLSX from 'xlsx';
+import { rotatePassword } from './password-reset-session.mjs';
 import { runPasswordReset } from './reset-passwords.mjs';
 
 assert.match(process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1):\d+$/);
 const app = initializeApp({ projectId: 'demo-mentor-reset' });
 const auth = getAuth(app);
+assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1):\d+$/);
+const db = getFirestore(app);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mentor-password-reset-'));
 const originalPassword = 'Emulator-example-12!';
 after(async () => {
@@ -21,7 +25,7 @@ after(async () => {
 function input(label, content) {
   const filename = path.join(root, `${label}.csv`);
   fs.writeFileSync(filename, content, { mode: 0o600 });
-  return { input: filename, auth, output: path.join(root, label) };
+  return { input: filename, auth, db, output: path.join(root, label) };
 }
 
 function account(email) {
@@ -37,6 +41,19 @@ async function canSignIn(email, password) {
   });
   await result.body?.cancel();
   return result.ok;
+}
+
+async function redeemPasswordLink(email, password) {
+  const link = new URL(await auth.generatePasswordResetLink(email));
+  const endpoint = `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:resetPassword?key=demo`;
+  const payload = { oobCode: link.searchParams.get('oobCode'), newPassword: password };
+  const redeem = () => fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const first = await redeem();
+  await first.body?.cancel();
+  assert.ok(first.ok, 'Firebase must accept the account action code');
+  const repeat = await redeem();
+  await repeat.body?.cancel();
+  assert.equal(repeat.ok, false, 'Firebase must reject reuse of the action code');
 }
 
 function readOutput(result) {
@@ -85,22 +102,38 @@ test('dry runs are read-only and the reset targets each normalized email once', 
   assert.equal(fs.existsSync(options.output), false);
   assert.ok(await canSignIn(target, originalPassword), 'Dry run must preserve the original password');
 
+  const reservedUser = await auth.getUserByEmail(target);
+  const firstLoginAt = Timestamp.fromMillis(1_700_000_000_000);
+  const record = db.doc(`users/${reservedUser.uid}`);
+  await record.set({ role: 'mentee', firstLoginAt });
+  const profile = db.doc(`mentees/${reservedUser.uid}`);
+  await profile.set({ selectedMatchId: 'existing-match' });
+  const assignment = db.doc('mentorAssignments/existing-mentor');
+  await assignment.set({ menteeUid: reservedUser.uid });
   const result = await runPasswordReset(options);
   assert.deepEqual(result.errors, []);
+  assert.ok((await record.get()).get('firstLoginAt').isEqual(firstLoginAt));
+  assert.equal((await profile.get()).get('selectedMatchId'), 'existing-match');
+  assert.equal((await assignment.get()).get('menteeUid'), reservedUser.uid);
   assert.equal(result.resetUsers, 1);
   assert.equal(result.duplicates, 1);
   assert.equal(fs.statSync(result.credentialsFile).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.dirname(result.credentialsFile)).mode & 0o777, 0o700);
   const output = readOutput(result);
   assert.equal(output.length, 1);
-  const [{ name, email, password, cohort }] = output;
+  const [{ name, email, cohort, reset_id }] = output;
   assert.equal(name, 'Example, "User"');
   assert.equal(email, target);
   assert.equal(cohort, 'Pilot');
-  assert.ok(/^[A-HJ-NP-Za-km-np-z2-9!#$%&*?]{12}$/.test(password) &&
-    /[A-Z]/.test(password) && /[a-z]/.test(password) && /[2-9]/.test(password) && /[!#$%&*?]/.test(password),
-    'Generated password must meet the format without ambiguous characters');
-  assert.ok(await canSignIn(target, password), 'The new CSV password must work');
+  assert.match(reset_id, /^[a-f0-9-]{36}$/);
+  assert.equal(Object.hasOwn(output[0], 'password'), false);
+  const targetUser = await auth.getUserByEmail(target);
+  const state = (await db.doc(`passwordResetSessions/${targetUser.uid}`).get()).data();
+  assert.equal(state.resetId, reset_id);
+  assert.equal(state.authAfter, Date.parse(targetUser.tokensValidAfterTime) / 1000);
+  const password = 'Chosen-password8';
+  await redeemPasswordLink(target, password);
+  assert.ok(await canSignIn(target, password), 'The chosen password must work');
   assert.ok(!await canSignIn(target, originalPassword), 'The previous target password must no longer work');
   assert.ok(await canSignIn(outsider, originalPassword), 'The unlisted account must remain unchanged');
 
@@ -118,6 +151,8 @@ test('partial recovery retries the same password after a lost response and skips
   const options = input('partial', `email\n${first}\n${second}\n`);
   let passwordBeforeInterruption;
   const faulty = {
+    getUser: uid => auth.getUser(uid),
+    revokeRefreshTokens: uid => auth.revokeRefreshTokens(uid),
     getUserByEmail: email => auth.getUserByEmail(email),
     async updateUser(uid, fields) {
       await auth.updateUser(uid, fields);
@@ -131,10 +166,13 @@ test('partial recovery retries the same password after a lost response and skips
   assert.equal(partial.resetUsers, 1);
   assert.equal(partial.errors.length, 1);
   assert.equal(partial.credentialsFile, undefined);
+  assert.equal((await db.doc(`passwordResetSessions/${missingResponse.uid}`).get()).get('authAfter'), null);
 
   const resumed = await runPasswordReset({
     ...options,
     auth: {
+      getUser: uid => auth.getUser(uid),
+      revokeRefreshTokens: uid => auth.revokeRefreshTokens(uid),
       getUserByEmail: email => auth.getUserByEmail(email),
       updateUser(uid, fields) {
         assert.equal(uid, missingResponse.uid);
@@ -147,8 +185,9 @@ test('partial recovery retries the same password after a lost response and skips
   assert.equal(resumed.resetUsers, 1);
   assert.equal(resumed.alreadyReset, 1);
   assert.equal(fs.existsSync(path.join(path.dirname(resumed.credentialsFile), 'pending.json')), false);
-  for (const { email, password } of readOutput(resumed)) {
-    assert.ok(await canSignIn(email, password), 'Recovered CSV must contain the working passwords');
+  for (const row of readOutput(resumed)) {
+    assert.equal(Object.hasOwn(row, 'password'), false);
+    assert.match(row.reset_id, /^[a-f0-9-]{36}$/);
   }
 });
 
@@ -201,5 +240,24 @@ test('a failed CSV export resumes without repeating confirmed Auth updates', asy
   assert.deepEqual(resumed.errors, []);
   assert.equal(resumed.resetUsers, 0);
   assert.equal(resumed.alreadyReset, 1);
-  assert.ok(await canSignIn(email, readOutput(resumed)[0].password), 'The recovered export must contain the working password');
+  assert.match(readOutput(resumed)[0].reset_id, /^[a-f0-9-]{36}$/);
+});
+
+test('a completed reset cannot be replayed after a newer reset', async () => {
+  const email = 'replay-reset@example.test';
+  const user = await account(email);
+  const options = input('reset-generation-one', `email\n${email}\n`);
+  const nextOptions = input('reset-generation-two', `email,name\n${email},Example\n`);
+  const previous = await runPasswordReset(options);
+  const current = await runPasswordReset(nextOptions);
+  assert.deepEqual(previous.errors, []);
+  assert.deepEqual(current.errors, []);
+
+  const resetId = readOutput(previous)[0].reset_id;
+  assert.equal(await rotatePassword({
+    uid: user.uid, db, resetId, password: 'Replay-must-not-run8',
+    auth: { updateUser: () => assert.fail('Completed resets must never rotate again') }
+  }), false);
+  assert.equal((await db.doc(`passwordResetSessions/${user.uid}`).get()).get('resetId'),
+    readOutput(current)[0].reset_id);
 });

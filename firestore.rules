@@ -3,8 +3,28 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isAdmin() {
+    // The reset tool closes access before rotating Auth credentials and records
+    // Firebase's revocation time before permitting newly authenticated sessions.
+    function sessionAllowed() {
       return request.auth != null
+             && sessionAfterReset(/databases/$(database)/documents/passwordResetSessions/$(request.auth.uid));
+    }
+
+    function sessionAfterReset(resetPath) {
+      let reset = get(resetPath);
+      return reset == null
+             || (reset.data.authAfter is int
+                 && request.auth.token.auth_time is int
+                 && request.auth.token.auth_time > reset.data.authAfter
+                 && request.auth.token.firebase.sign_in_provider == 'password');
+    }
+
+    match /passwordResetSessions/{userId} {
+      allow read, write: if false;
+    }
+
+    function isAdmin() {
+      return sessionAllowed()
              && exists(/databases/$(database)/documents/users/$(request.auth.uid))
              && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
@@ -65,11 +85,11 @@ service cloud.firestore {
     // Users can read their own record; admins can list role records for the
     // dashboard's mentee exclusion and last-login display.
     match /users/{userId} {
-      allow get: if request.auth != null && request.auth.uid == userId;
+      allow get: if sessionAllowed() && request.auth.uid == userId;
       allow list: if isAdmin()
                   && (resource.data.role == 'admin' || resource.data.role == 'mentee');
 
-      allow update: if request.auth != null
+      allow update: if sessionAllowed()
                     && request.auth.uid == userId
                     && request.resource.data.diff(resource.data)
                          .affectedKeys()
@@ -82,7 +102,7 @@ service cloud.firestore {
     // Mentee can read only his own profile
     match /mentees/{menteeId} {
       allow read: if isAdmin()
-                  || (request.auth != null && request.auth.uid == menteeId);
+                  || (sessionAllowed() && request.auth.uid == menteeId);
 
       allow update: if (
                       isAdmin()
@@ -108,7 +128,7 @@ service cloud.firestore {
                         )
                       )
                     )
-                    || (request.auth != null
+                    || (sessionAllowed()
                     && request.auth.uid == menteeId
                     && (
                       (
@@ -145,7 +165,7 @@ service cloud.firestore {
     // Admins can read all matches; mentees can read only their own.
     match /matches/{matchId} {
       allow read: if isAdmin()
-                  || (request.auth != null
+                  || (sessionAllowed()
                       && resource.data.menteeId == request.auth.uid);
 
       // A pending/pass toggle must increment the per-mentee feedback count in
@@ -176,7 +196,7 @@ service cloud.firestore {
                         )
                       )
                     )
-                    || (request.auth != null
+                    || (sessionAllowed()
                     && resource.data.menteeId == request.auth.uid
                     && request.resource.data.diff(resource.data)
                          .affectedKeys()
@@ -239,11 +259,11 @@ service cloud.firestore {
       // An assignment owned by another mentee is deliberately unreadable; the UI
       // treats that denied lookup as an unavailable mentor.
       allow get: if isAdmin()
-                 || (request.auth != null
+                 || (sessionAllowed()
                      && (!exists(/databases/$(database)/documents/mentorAssignments/$(mentorKey))
                          || resource.data.menteeUid == request.auth.uid));
       allow list: if isAdmin();
-      allow create: if request.auth != null
+      allow create: if sessionAllowed()
                     && request.resource.data.keys()
                          .hasOnly(['menteeUid', 'assignedAt'])
                     && (

@@ -8,6 +8,11 @@ import XLSX from 'xlsx';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
+import { initializeApp as initializeClient, deleteApp as deleteClient } from 'firebase/app';
+import { getAuth as getClientAuth, connectAuthEmulator, verifyPasswordResetCode,
+  confirmPasswordReset, signInWithEmailAndPassword } from 'firebase/auth';
+import { getFirestore as getClientFirestore, connectFirestoreEmulator, doc, getDocFromServer,
+  collection, query, where, getDocsFromServer, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { runImport } from './import-matches.mjs';
 import { digest } from './firebase-script-utils.mjs';
 
@@ -18,6 +23,7 @@ const db = getFirestore(app);
 const auth = getAuth(app);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mentor-import-'));
 const secret = 'local-emulator-test-key';
+const mentorKey = email => `m_${createHmac('sha256', secret).update(email).digest('hex')}`;
 after(async () => {
   await deleteApp(app);
   fs.rmSync(root, { recursive: true, force: true });
@@ -57,7 +63,6 @@ async function assertCanSignIn(email, password) {
 
 test('replace imported mentees’ matches and reset selections while provisioning new accounts', async () => {
   const stamp = Timestamp.fromMillis(1730000000000);
-  const mentorKey = email => `m_${createHmac('sha256', secret).update(email).digest('hex')}`;
   const keptEmail = 'retained-mentor@example.test';
   const otherEmail = 'other-mentor@example.test';
   const keptKey = mentorKey(keptEmail);
@@ -149,13 +154,16 @@ test('replace imported mentees’ matches and reset selections while provisionin
   assert.doesNotMatch(csv, /old-\d/);
   const credentials = XLSX.utils.sheet_to_json(XLSX.read(csv, { type: 'string', raw: true }).Sheets.Sheet1);
   assert.equal(credentials.length, 10);
-  for (const { password } of credentials) {
-    assert.ok(typeof password === 'string' && /^[A-HJ-NP-Za-km-np-z2-9!#$%&*?]{12}$/.test(password),
-      'Each password must be 12 characters drawn from the unambiguous alphabet');
-    assert.ok(/[A-Z]/.test(password) && /[a-z]/.test(password) && /[2-9]/.test(password) && /[!#$%&*?]/.test(password),
-      'Each password must contain all four character classes');
-  }
-  await assertCanSignIn(credentials[0].email, credentials[0].password);
+  assert.ok(credentials.every(row => !Object.hasOwn(row, 'password')));
+  const link = new URL(await auth.generatePasswordResetLink(credentials[0].email));
+  const response = await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:resetPassword?key=demo`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ oobCode: link.searchParams.get('oobCode'), newPassword: 'Chosen-password8' })
+  });
+  await response.body?.cancel();
+  assert.ok(response.ok, 'An imported user can set a password using a Firebase action code');
+  await assertCanSignIn(credentials[0].email, 'Chosen-password8');
   const newUser = await auth.getUserByEmail(newRows[0].menteeEmail);
   const newMentee = await db.doc(`mentees/${newUser.uid}`).get();
   assert.equal(newMentee.get('firstName'), 'Test');
@@ -420,4 +428,50 @@ test('resume cleanup after interruption immediately following CSV publication', 
   assert.equal(retry.credentialsFile, undefined);
   assert.deepEqual(fs.readdirSync(options.output).filter(file => file.endsWith('.csv')), original);
   assert.equal(fs.readdirSync(options.output).some(file => file.startsWith('pending-')), false);
+});
+
+test('a newly imported mentee can redeem setup and complete the first app login under Firestore rules', async t => {
+  const email = 'setup-flow@example.test';
+  const mentorEmail = 'setup-flow-mentor@example.test';
+  const result = await runImport(workbook('setup-flow', [row(email, mentorEmail)]));
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.createdUsers, 1);
+  const user = await auth.getUserByEmail(email);
+  const [role, profile, mentor] = await db.getAll(
+    db.doc(`users/${user.uid}`), db.doc(`mentees/${user.uid}`), db.doc(`adminMentors/${mentorKey(mentorEmail)}`)
+  );
+  assert.deepEqual(role.data(), { email, role: 'mentee' });
+  assert.equal(profile.get('email'), email);
+  assert.equal(profile.get('status'), 'active');
+  assert.ok(mentor.exists);
+
+  const client = initializeClient({ projectId: 'demo-mentor-import', apiKey: 'demo' }, 'imported-mentee-setup');
+  t.after(() => deleteClient(client));
+  const clientAuth = getClientAuth(client);
+  connectAuthEmulator(clientAuth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`, { disableWarnings: true });
+  const clientDb = getClientFirestore(client);
+  const [host, port] = process.env.FIRESTORE_EMULATOR_HOST.split(':');
+  connectFirestoreEmulator(clientDb, host, Number(port));
+
+  const code = new URL(await auth.generatePasswordResetLink(email)).searchParams.get('oobCode');
+  assert.equal(await verifyPasswordResetCode(clientAuth, code), email);
+  const password = 'Setup-chosen8';
+  await confirmPasswordReset(clientAuth, code, password);
+  await assert.rejects(verifyPasswordResetCode(clientAuth, code), { code: 'auth/invalid-action-code' });
+  const credential = await signInWithEmailAndPassword(clientAuth, email, password);
+  assert.equal(credential.user.uid, user.uid);
+
+  const roleRef = doc(clientDb, 'users', user.uid);
+  await runTransaction(clientDb, async transaction => {
+    const snapshot = await transaction.get(roleRef);
+    assert.equal(snapshot.get('role'), 'mentee');
+    assert.equal(snapshot.get('firstLoginAt'), undefined);
+    transaction.update(roleRef, { firstLoginAt: serverTimestamp(), lastLoginAt: serverTimestamp() });
+  });
+  const recorded = (await getDocFromServer(roleRef)).data();
+  assert.ok(recorded.firstLoginAt.isEqual(recorded.lastLoginAt));
+  assert.equal((await getDocFromServer(doc(clientDb, 'mentees', user.uid))).get('email'), email);
+  const matches = await getDocsFromServer(query(collection(clientDb, 'matches'), where('menteeId', '==', user.uid)));
+  assert.equal(matches.size, 1);
+  assert.equal(matches.docs[0].get('mentorKey'), mentorKey(mentorEmail));
 });

@@ -321,9 +321,9 @@ function* exportCredentials(output, candidates) {
         const attempts = owned.map(({ pending }) => readAttempt(path.join(output, pending)));
         if (attempts.every((attempt, index) => attempt?.uid === owned[index].uid)) {
           const rows = attempts.map(attempt =>
-            [attempt.name, attempt.email, attempt.password, attempt.cohort].map(csvCell).join(',')
+            [attempt.name, attempt.email, attempt.cohort].map(csvCell).join(',')
           );
-          if (writeOnce(csvPath, ['name,email,password,cohort', ...rows, ''].join('\r\n'))) {
+          if (writeOnce(csvPath, ['name,email,cohort', ...rows, ''].join('\r\n'))) {
             yield csvPath;
           }
         } else if (!fs.existsSync(csvPath) && fs.existsSync(manifestPath(id))) {

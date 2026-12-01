@@ -35,3 +35,6 @@ input:focus { border-color: #4c87d7; box-shadow: 0 0 0 3px rgba(76, 135, 215, .1
 @media (prefers-reduced-motion: reduce) {
   input, .sign-in-button, .login-card { transition: none; }
 }
+
+.auth-link { display: block; width: fit-content; margin: 14px auto 0; padding: 4px 0; border: 0; background: transparent; color: #176b45; font: inherit; font-size: 14px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.auth-status { margin: 14px 0 0; text-align: center; color: #176b45; font-size: 14px; }

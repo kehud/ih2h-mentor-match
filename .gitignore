@@ -42,9 +42,10 @@ __screenshots__/
 .DS_Store
 Thumbs.db
 
-# Firebase Admin credentials
+# Local credentials, exports, Gmail tokens, and delivery records
 private/
 .env
 .env.*
 .firebase/
 firebase-debug.log
+firestore-debug.log

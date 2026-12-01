@@ -45,6 +45,10 @@
       </button>
     </form>
 
+    <a class="auth-link" routerLink="/forgot-password">{{ languageService.t('forgotPassword') }}</a>
+    @if (passwordSetupComplete && !errorMessage) {
+      <p class="auth-status" role="status">{{ languageService.t('passwordSetupComplete') }}</p>
+    }
     @if (errorMessage) {
       <p class="error" role="alert">{{ errorMessage }}</p>
     }

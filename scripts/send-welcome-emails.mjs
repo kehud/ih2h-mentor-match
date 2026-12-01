@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { createInterface } from 'node:readline/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -8,12 +9,13 @@ import { createGmailTransport } from './email/gmail.mjs';
 import { mailbox, encodeMessage } from './email/message.mjs';
 import { privateDirectory, readPrivateFile, readPrivateJson, writePrivateJson } from './email/private-files.mjs';
 import { createSetupLinkGenerator, createLiveTestSetup } from './email/password-setup-link.mjs';
+import { resolveWelcomeRecipients } from './email/recipients.mjs';
 import { welcomeEmail } from './email/welcome-template.mjs';
 
 const privateRoot = fileURLToPath(new URL('../private', import.meta.url));
 const usage = `Usage:
-  node scripts/send-welcome-emails.mjs <private/credentials.csv> [--dry-run]
-  node scripts/send-welcome-emails.mjs <private/credentials.csv> --live --from <sender-address>
+  node scripts/send-welcome-emails.mjs <private/credentials.csv> [--dry-run | --live --from <sender-address> [--resend]]
+  node scripts/send-welcome-emails.mjs (--email <address> | --emails <address,address> | --cohort <name>) [--dry-run | --live --from <sender-address> [--resend]]
   node scripts/send-welcome-emails.mjs --test <your-own-gmail-address>
   node scripts/send-welcome-emails.mjs --test-live <your-own-gmail-address>`;
 const syntheticCredentials = {
@@ -24,18 +26,30 @@ const syntheticCredentials = {
 export function parseWelcomeArgs(args) {
   const { values, positionals } = parseArgs({
     args, allowPositionals: true,
-    options: { 'dry-run': { type: 'boolean' }, live: { type: 'boolean' }, from: { type: 'string' }, test: { type: 'string' }, 'test-live': { type: 'string' } }
+    options: { 'dry-run': { type: 'boolean' }, live: { type: 'boolean' }, from: { type: 'string' }, test: { type: 'string' }, 'test-live': { type: 'string' },
+      email: { type: 'string' }, emails: { type: 'string' }, cohort: { type: 'string' }, resend: { type: 'boolean' } }
   });
+  const selectors = ['email', 'emails', 'cohort'].filter(key => values[key] !== undefined);
   const testModes = ['test', 'test-live'].filter(mode => values[mode] !== undefined);
-  if (testModes.length === 1 && !positionals.length && !values['dry-run'] && !values.live && values.from === undefined) {
+  if (testModes.length === 1 && !selectors.length && !values.resend && !positionals.length && !values['dry-run'] && !values.live && values.from === undefined) {
     const [mode] = testModes;
     return { mode, from: mailbox(values[mode]) };
   }
-  if (!testModes.length && positionals.length === 1) {
-    if (values.live && !values['dry-run'] && values.from !== undefined) {
-      return { mode: 'live', input: positionals[0], from: mailbox(values.from) };
+  if (!testModes.length && selectors.length + positionals.length === 1) {
+    const [selector] = selectors;
+    let source = { input: positionals[0] };
+    if (selector) {
+      const value = values[selector];
+      if (!value.trim()) throw new Error(usage);
+      const selection = selector === 'cohort' ? { cohort: value } : {
+        emails: [...new Set((selector === 'emails' ? value.split(',') : [value]).map(mailbox))]
+      };
+      source = { selection };
     }
-    if (!values.live && values.from === undefined) return { mode: 'dry-run', input: positionals[0] };
+    if (values.live && !values['dry-run'] && values.from !== undefined) {
+      return { mode: 'live', ...source, from: mailbox(values.from), ...(values.resend ? { resend: true } : {}) };
+    }
+    if (!values.live && !values.resend && values.from === undefined) return { mode: 'dry-run', ...source };
   }
   throw new Error(usage);
 }
@@ -48,7 +62,7 @@ function deliveryStatus(file) {
 }
 
 export async function runWelcomeEmails({
-  mode, input, from, root = privateRoot, createTransport = createGmailTransport, generateSetupLink, generateLiveTestSetup,
+  mode, input, selection, resend = false, from, resolveRecipients, confirmLive, root = privateRoot, createTransport = createGmailTransport, generateSetupLink, generateLiveTestSetup,
   showConsentUrl = url => console.error(`Open this Google authorization URL in your browser:\n${url}`)
 }) {
   if (!['dry-run', 'live', 'test', 'test-live'].includes(mode)) throw new Error('Invalid send mode.');
@@ -56,9 +70,9 @@ export async function runWelcomeEmails({
   let rows;
   const test = mode === 'test' || mode === 'test-live';
   if (test) {
-    if (input !== undefined) throw new Error('Test mode uses synthetic credentials or the dedicated test account.');
+    if (input !== undefined || selection !== undefined || resend) throw new Error('Test mode uses synthetic credentials or the dedicated test account.');
     rows = [{ ...syntheticCredentials, record: 1 }];
-  } else {
+  } else if (!selection) {
     try {
       const file = path.resolve(input);
       privateDirectory(root, path.dirname(file));
@@ -70,9 +84,28 @@ export async function runWelcomeEmails({
     }
     if (summary.errors.length) return summary;
   }
+  if (selection || (mode === 'live' && resolveRecipients)) {
+    try {
+      const resolved = await resolveRecipients({ selection, rows });
+      rows = resolved.rows;
+      summary.errors = resolved.errors;
+    } catch {
+      summary.errors.push({ issue: 'Could not resolve matching mentees from Firebase.' });
+    }
+    if (summary.errors.length) return summary;
+  }
+  if (!test) {
+    summary.recipients = rows.map(({ name, email, cohort }) => ({ name, email, cohort: cohort ?? '' }));
+    summary.total = rows.length;
+  }
   summary.validated = rows.length;
   if (mode === 'dry-run') return summary;
 
+  if (mode === 'live' && (confirmLive || selection || resend) &&
+      (!confirmLive || !await confirmLive(summary, { resend }))) {
+    summary.cancelled = true;
+    return summary;
+  }
   const sender = mailbox(from);
   let directory;
   try {
@@ -96,14 +129,19 @@ export async function runWelcomeEmails({
     const deliveryKey = test
       ? `welcome:${mode}:${to}:${randomUUID()}`
       : row.resetId ? `password-reset:${to}:${row.resetId}` : `welcome:live:${to}`;
-    const key = createHash('sha256').update(deliveryKey).digest('hex');
-    const messageId = `${key}@mentor-mentee-mvp.web.app`;
-    const file = path.join(directory, `${key}.json`);
-    const message = { record: row.record, messageId };
+    let key = createHash('sha256').update(deliveryKey).digest('hex');
+    let messageId = `${key}@mentor-mentee-mvp.web.app`;
+    let file = path.join(directory, `${key}.json`);
+    let message = { record: row.record, messageId };
     let send;
     try {
       const previous = deliveryStatus(file);
-      if (previous) {
+      if (resend && previous === 'successful') {
+        key = createHash('sha256').update(`resend:${key}:${randomUUID()}`).digest('hex');
+        file = path.join(directory, `${key}.json`);
+        messageId = `${key}@mentor-mentee-mvp.web.app`;
+        message = { record: row.record, messageId };
+      } else if (previous) {
         reportExisting(message, previous);
         continue;
       }
@@ -201,6 +239,18 @@ if (isMainScript()) {
     try {
       const summary = await runWelcomeEmails({
         ...options,
+        resolveRecipients: async input => resolveWelcomeRecipients(await firebaseServices(), input),
+        async confirmLive(preview, { resend }) {
+          console.log(JSON.stringify({ recipients: preview.recipients, total: preview.total }, null, 2));
+          if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
+          const terminal = createInterface({ input: process.stdin, output: process.stdout });
+          try {
+            const word = resend ? 'RESEND' : 'SEND';
+            return await terminal.question(`Type ${word} to confirm: `) === word;
+          } finally {
+            terminal.close();
+          }
+        },
         async generateSetupLink(row) {
           return createSetupLinkGenerator(await firebaseServices())(row);
         },
@@ -209,7 +259,7 @@ if (isMainScript()) {
         }
       });
       console.log(JSON.stringify(summary, null, 2));
-      if (summary.failed || summary.uncertain || summary.errors.length) process.exitCode = 1;
+      if (summary.failed || summary.uncertain || summary.errors.length || summary.cancelled) process.exitCode = 1;
     } catch {
       console.error('Welcome mail stopped because of an unexpected local error.');
       process.exitCode = 1;

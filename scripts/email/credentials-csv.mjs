@@ -53,7 +53,7 @@ export function parseCredentialsCsv(source) {
     if (resetId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(resetId)) {
       errors.push({ record, issue: 'Invalid reset ID.' });
     }
-    rows.push({ record, name, email, ...(resetId ? { resetId } : {}) });
+    rows.push({ record, name, email, cohort: unescapeSpreadsheetCell(values[headers.indexOf('cohort')]), ...(resetId ? { resetId } : {}) });
   }
   if (!rows.length && !errors.length) errors.push({ issue: 'CSV contains no credentials.' });
   return { rows, errors };

@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { createGmailTransport, GMAIL_SEND_SCOPE } from './email/gmail.mjs';
+import { resolveWelcomeRecipients } from './email/recipients.mjs';
 import { createSetupLinkGenerator, createLiveTestSetup } from './email/password-setup-link.mjs';
 import { parseCredentialsCsv } from './email/credentials-csv.mjs';
 import { parseWelcomeArgs, runWelcomeEmails } from './send-welcome-emails.mjs';
@@ -47,10 +48,10 @@ function decodeMime(raw) {
 test('accepts importer quoting, escaped cells, and reset exports with a blank name', () => {
   assert.deepEqual(parseCredentialsCsv(valid), {
     errors: [],
-    rows: [{ record: 2, name: 'אור, "אח"', email: 'hello@example.test' }]
+    rows: [{ record: 2, name: 'אור, "אח"', email: 'hello@example.test', cohort: '2026' }]
   });
   assert.deepEqual(parseCredentialsCsv(header + '"","\'+tag@example.test","Sample-8&pass",""').rows[0], {
-    record: 2, name: '', email: '+tag@example.test'
+    record: 2, name: '', email: '+tag@example.test', cohort: ''
   });
   assert.match(parseCredentialsCsv(header + '"bad"suffix').errors[0].issue, /quoting/);
 });
@@ -122,7 +123,7 @@ test('creates multipart Hebrew email with a safe RTL HTML alternative', async t 
     })
   });
   assert.equal(summary.successful, 1);
-  assert.doesNotMatch(JSON.stringify(summary), /Sample-8|hello@example|mock-action-code/);
+  assert.doesNotMatch(JSON.stringify(summary), /Sample-8|mock-action-code/);
 });
 
 test('test mode can only address its sender and embeds only synthetic credentials', async t => {
@@ -436,7 +437,7 @@ test('live setup refuses privileged accounts and application data before generat
     }
   };
   const db = {
-    doc: () => ({ get: async () => ({ exists: hasData }) }),
+    doc: () => ({ get: async () => ({ exists: hasData, get: () => undefined }) }),
     collection: () => ({ where: () => ({ limit: () => ({ get: async () => ({ empty: true }) }) }) })
   };
   user.customClaims = { admin: true };
@@ -449,4 +450,81 @@ test('live setup refuses privileged accounts and application data before generat
   const result = await createLiveTestSetup({ auth, db });
   assert.equal(result.email, user.email);
   assert.match(result.setupLink, /oobCode=valid-test-code/);
+});
+
+test('Firestore selectors deduplicate email lists and exclude contradictory CLI options', () => {
+  assert.deepEqual(parseWelcomeArgs(['--emails', 'One@example.test, one@example.test,two@example.test']), {
+    mode: 'dry-run', selection: { emails: ['one@example.test', 'two@example.test'] }
+  });
+  assert.deepEqual(parseWelcomeArgs(['--cohort', 'Pilot A']), { mode: 'dry-run', selection: { cohort: 'Pilot A' } });
+  for (const args of [
+    ['--email', 'one@example.test', '--cohort', 'Pilot A'],
+    ['--email', 'one@example.test', '--resend'],
+    ['--emails', 'one@example.test,'],
+    ['--test', from, '--cohort', 'Pilot A']
+  ]) assert.throws(() => parseWelcomeArgs(args));
+});
+
+test('Firestore preview uses exact cohort and verifies role, mentor exclusion, and profile identity', async t => {
+  const config = workspace(t);
+  const email = 'one@example.test';
+  const fields = { email, firstName: 'אור', lastName: 'כהן', cohort: 'Pilot A' };
+  const snapshot = (data, id = 'uid') => ({ id, exists: true, get: key => data[key] });
+  let role = 'mentee';
+  let mentor = false;
+  const auth = { getUserByEmail: async address => {
+    assert.equal(address, email);
+    return { uid: 'uid', providerData: [{ providerId: 'password' }] };
+  } };
+  const db = {
+    doc: () => ({ get: async () => snapshot({ role, email }) }),
+    collection: name => ({
+      doc: () => ({ get: async () => snapshot(fields) }),
+      where: (field, op, value) => {
+        if (name === 'adminMentors') {
+          assert.deepEqual([field, op, value], ['mentorEmail', '==', email]);
+          return { limit: () => ({ get: async () => ({ empty: !mentor }) }) };
+        }
+        assert.deepEqual([field, op, value], ['cohort', '==', 'Pilot A']);
+        return { get: async () => ({ docs: [snapshot(fields)] }) };
+      }
+    })
+  };
+  const options = { ...config, mode: 'dry-run', selection: { cohort: 'Pilot A' },
+    resolveRecipients: options => resolveWelcomeRecipients({ auth, db }, options),
+    createTransport: () => assert.fail('must not open Gmail')
+  };
+  const preview = await runWelcomeEmails(options);
+  assert.equal(preview.total, 1);
+  assert.deepEqual(preview.recipients, [{ name: 'אור כהן', email, cohort: 'Pilot A' }]);
+  role = 'admin';
+  assert.equal((await runWelcomeEmails(options)).errors.length, 1);
+  role = 'mentee';
+  mentor = true;
+  assert.equal((await runWelcomeEmails(options)).errors.length, 1);
+});
+
+test('confirmation gates Gmail and resend bypasses only a confirmed production delivery', async t => {
+  const config = workspace(t);
+  let generated = 0;
+  const options = {
+    ...config, mode: 'live', selection: { emails: ['one@example.test'] },
+    resolveRecipients: async () => ({ rows: [{ record: 1, name: 'אור', email: 'one@example.test', cohort: 'Pilot A' }], errors: [] }),
+    generateSetupLink: async () => { generated++; return setupLink + generated; },
+    createTransport: stub(async () => ({ status: 'successful' }))
+  };
+  const cancelled = await runWelcomeEmails({ ...options, confirmLive: async preview => {
+    assert.equal(preview.total, 1);
+    return false;
+  }, createTransport: () => assert.fail('must confirm first') });
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(generated, 0);
+  const confirmed = { ...options, confirmLive: async () => true };
+  const first = await runWelcomeEmails(confirmed);
+  assert.equal((await runWelcomeEmails(confirmed)).skipped, 1);
+  const resend = await runWelcomeEmails({ ...confirmed, resend: true });
+  assert.equal(resend.successful, 1);
+  assert.notEqual(resend.deliveries[0].messageId, first.deliveries[0].messageId);
+  assert.equal((await runWelcomeEmails(confirmed)).skipped, 1);
+  assert.equal(generated, 2);
 });

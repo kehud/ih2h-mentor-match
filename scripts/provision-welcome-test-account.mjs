@@ -1,10 +1,10 @@
 import { parseArgs } from 'node:util';
 import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
+import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { findUser, generatePassword, initializeScriptFirebase } from './firebase-script-utils.mjs';
 import { mailbox } from './email/message.mjs';
-import { assertLiveTestIsolation, assertLiveTestUser, liveTestUid } from './email/password-setup-link.mjs';
+import { assertLiveTestDocuments, assertLiveTestIsolation, assertLiveTestUser, liveTestUid } from './email/password-setup-link.mjs';
 
 function assertMatches(user, email) {
   assertLiveTestUser(user);
@@ -19,26 +19,43 @@ async function findByUid(auth) {
   }
 }
 
-async function provision(auth, db, email) {
-  await assertLiveTestIsolation(db);
-  const [byUid, byEmail] = await Promise.all([findByUid(auth), findUser(auth, email)]);
+async function provision(auth, db, email, live) {
+  await assertLiveTestIsolation(db, email);
+  let [account, byEmail] = await Promise.all([findByUid(auth), findUser(auth, email)]);
   if (byEmail && byEmail.uid !== liveTestUid) throw new Error('The email belongs to a different UID.');
-  if (byUid) {
-    assertMatches(byUid, email);
-    return 'already-provisioned';
+  if (account) assertMatches(account, email);
+  let authStatus = account ? 'unchanged' : 'would-create';
+
+  if (!account && live) {
+    try {
+      account = await auth.createUser({ uid: liveTestUid, email, password: generatePassword() });
+      authStatus = 'created';
+    } catch (error) {
+      // Another invocation may have created the account, or the response may have been lost.
+      account = await findByUid(auth);
+      if (!account) throw error;
+      authStatus = 'unchanged';
+    }
+    assertMatches(account, email);
   }
 
-  try {
-    await auth.createUser({ uid: liveTestUid, email, password: generatePassword() });
-    return 'created';
-  } catch (error) {
-    // A competing invocation may have won the create, or its response may have been lost.
-    const current = await findByUid(auth);
-    if (!current) throw error;
-    assertMatches(current, email);
-    await assertLiveTestIsolation(db);
-    return 'already-provisioned';
-  }
+  const roleRef = db.doc(`users/${liveTestUid}`);
+  const profileRef = db.doc(`mentees/${liveTestUid}`);
+  const documents = await db.runTransaction(async tx => {
+    const [role, profile] = await tx.getAll(roleRef, profileRef);
+    assertLiveTestDocuments(role, profile, email);
+    if (live && !role.exists) tx.create(roleRef, { email, role: 'mentee' });
+    if (live && !profile.exists) {
+      const [firstName = '', ...lastNames] = (account.displayName ?? '').trim().split(/\s+/);
+      tx.create(profileRef, {
+        email, firstName, lastName: lastNames.join(' '), status: 'active',
+        createdAt: Timestamp.fromDate(new Date(account.metadata.creationTime))
+      });
+    }
+    const missingStatus = live ? 'created' : 'would-create';
+    return { user: role.exists ? 'unchanged' : missingStatus, mentee: profile.exists ? 'unchanged' : missingStatus };
+  }, { readOnly: !live });
+  return { auth: authStatus, documents };
 }
 
 async function main() {
@@ -56,15 +73,10 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  if (!live) {
-    console.log(JSON.stringify({ status: 'offline-dry-run', uid: liveTestUid, email }));
-    return;
-  }
-
   const { app, target } = initializeScriptFirebase({ live: true });
   try {
-    const status = await provision(getAuth(app), getFirestore(app), email);
-    console.log(JSON.stringify({ status, project: target, uid: liveTestUid, email }));
+    const result = await provision(getAuth(app), getFirestore(app), email, live);
+    console.log(JSON.stringify({ mode: live ? 'live' : 'dry-run', project: target, uid: liveTestUid, email, ...result }));
   } finally {
     await deleteApp(app);
   }

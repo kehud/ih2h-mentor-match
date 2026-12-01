@@ -37,7 +37,14 @@ export function assertLiveTestUser(user) {
   }
 }
 
-export async function assertLiveTestIsolation(db) {
+export function assertLiveTestDocuments(role, profile, email) {
+  if ((role.exists && (role.get('role') !== 'mentee' || role.get('email') !== email)) ||
+      (profile.exists && profile.get('email') !== email)) {
+    throw new Error('The dedicated test account has incompatible application data.');
+  }
+}
+
+export async function assertLiveTestIsolation(db, email) {
   const uid = liveTestUid;
   const [role, profile, matches, assignments] = await Promise.all([
     db.doc(`users/${uid}`).get(),
@@ -45,15 +52,16 @@ export async function assertLiveTestIsolation(db) {
     db.collection('matches').where('menteeId', '==', uid).limit(1).get(),
     db.collection('mentorAssignments').where('menteeUid', '==', uid).limit(1).get()
   ]);
-  if (role.exists || profile.exists || !matches.empty || !assignments.empty) {
+  if (!matches.empty || !assignments.empty) {
     throw new Error('The dedicated test account has application data.');
   }
+  assertLiveTestDocuments(role, profile, email);
 }
 
 export async function createLiveTestSetup({ auth, db }) {
   const user = await auth.getUser(liveTestUid);
   assertLiveTestUser(user);
-  await assertLiveTestIsolation(db);
+  await assertLiveTestIsolation(db, user.email);
   const email = user.email;
   const setupLink = await createSetupLinkGenerator({ auth, db })({ email });
   return { email, setupLink };

@@ -270,7 +270,7 @@ deliveries and validation errors exit nonzero.
 ### End-to-end Gmail setup-link test
 
 Use a dedicated Firebase test mailbox you control. From the repository root,
-validate the arguments offline, then provision the reserved UID
+preview the account and missing documents with read-only Firebase access, then provision the reserved UID
 `welcome-email-e2e` in the configured Firebase project.
 
 ```sh
@@ -279,9 +279,10 @@ node scripts/provision-welcome-test-account.mjs --email dedicated-test@example.c
 ```
 
 Replace `dedicated-test@example.com` with your test mailbox. Live mode uses
-the existing Firebase Admin credentials. It creates only the reserved Auth
-account, leaves an existing matching account alone, and rejects collisions
-or existing app data. The random password is never printed. Use the setup
+the existing Firebase Admin credentials. It creates the reserved Auth account only if missing and creates only missing
+mentee role and profile documents. An existing matching Auth account and
+its password are preserved. It rejects conflicting documents, matches, or
+assignments. The random password is never printed. Use the setup
 link to choose a password.
 
 ```sh
@@ -294,3 +295,26 @@ inside the message is the dedicated Firebase account. Each invocation has a
 fresh delivery ID. Opening the link lets you test password setup and return to
 sign-in. The account has no mentee dashboard data. Use `--test` for an inert
 link without contacting Firebase.
+
+### Select mentees from Firestore
+
+Use the existing Firebase Admin credentials for these read-only lookups. A
+cohort match is exact and case-sensitive. The preview lists names, login
+emails, cohorts, and total count. Only eligible mentee accounts are accepted.
+CSV dry-runs stay offline, and live CSV batches also verify the accounts against
+Firebase before sending.
+
+```sh
+node scripts/send-welcome-emails.mjs --email mentee@example.com
+node scripts/send-welcome-emails.mjs --emails 'one@example.com,two@example.com'
+node scripts/send-welcome-emails.mjs --cohort 'Pilot A'
+node scripts/send-welcome-emails.mjs --cohort 'Pilot A' --live --from you@gmail.com
+node scripts/send-welcome-emails.mjs --email mentee@example.com --live --from you@gmail.com --resend
+```
+
+Live production commands require an interactive terminal. Review the preview
+and type `SEND` or `RESEND` as prompted. Existing successful deliveries are
+skipped unless you request a resend. A resend generates a fresh setup link
+without changing the current password. A recipient must redeem the link to
+change their password. Review failed or uncertain delivery records before
+retrying. Synthetic and dedicated-account test commands are still available.

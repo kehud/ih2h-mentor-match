@@ -1,11 +1,14 @@
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
+import { Auth } from '@angular/fire/auth';
+import { Firestore } from '@angular/fire/firestore';
 import { Observable } from 'rxjs';
 
-import { getAuth, onAuthStateChanged } from 'firebase/auth';
+import { FirebaseError } from 'firebase/app';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   doc,
-  getFirestore,
+  getDocFromServer,
   onSnapshot,
   query,
   runTransaction,
@@ -49,11 +52,12 @@ export class FeedbackActionLimitError extends Error {
   providedIn: 'root'
 })
 export class MatchesService {
+  private readonly auth = inject(Auth);
+  private readonly db = inject(Firestore);
 
   getMyMatches(): Observable<Match[]> {
     return new Observable<Match[]>(subscriber => {
-      const auth = getAuth();
-      const db = getFirestore();
+      const { auth, db } = this;
 
       let unsubscribeMatches: (() => void) | null = null;
       const unsubscribeAssignments = new Map<string, () => void>();
@@ -161,39 +165,65 @@ export class MatchesService {
     }
 
     const matchId = match.id;
-    const auth = getAuth();
+    const { auth, db } = this;
     const user = auth.currentUser;
 
     if (!user) {
       throw new Error('User is not authenticated.');
     }
 
-    const db = getFirestore();
     const mentorKey = match.mentorKey;
     const matchRef = doc(db, 'matches', matchId);
     const assignmentRef = doc(db, 'mentorAssignments', mentorKey);
     const menteeRef = doc(db, 'mentees', user.uid);
 
-    await runTransaction(db, async transaction => {
-      const [matchSnapshot, assignmentSnapshot, menteeSnapshot] = await Promise.all([
-        transaction.get(matchRef),
-        transaction.get(assignmentRef),
-        transaction.get(menteeRef)
-      ]);
+    try {
+      await runTransaction(db, async transaction => {
+        const [matchSnapshot, assignmentSnapshot, menteeSnapshot] = await Promise.all([
+          transaction.get(matchRef),
+          transaction.get(assignmentRef),
+          transaction.get(menteeRef)
+        ]);
 
-      this.assertSelectionCanBeSaved(
-        transaction,
-        matchSnapshot.data() as Partial<Match> | undefined,
-        assignmentSnapshot.exists(),
-        menteeSnapshot.data() as { selectedMentorKey?: string; firstSelectionAt?: unknown } | undefined,
-        user.uid,
-        mentorKey,
-        matchId,
-        matchRef,
-        assignmentRef,
-        menteeRef
-      );
-    });
+        this.assertSelectionCanBeSaved(
+          transaction,
+          matchSnapshot.data() as Partial<Match> | undefined,
+          assignmentSnapshot.exists(),
+          menteeSnapshot.data() as { selectedMentorKey?: string; firstSelectionAt?: unknown } | undefined,
+          user.uid,
+          mentorKey,
+          matchId,
+          matchRef,
+          assignmentRef,
+          menteeRef
+        );
+      });
+    } catch (error) {
+      const profile = await getDocFromServer(menteeRef).catch(() => null);
+      if (!profile?.exists() || auth.currentUser?.uid !== user.uid) {
+        throw error;
+      }
+
+      if (profile.get('selectedMentorKey')) {
+        if (profile.get('selectedMatchId') === matchId && profile.get('selectedMentorKey') === mentorKey) {
+          return;
+        }
+        throw new MenteeAlreadySelectedError();
+      }
+
+      if (error instanceof FirebaseError && error.code === 'permission-denied') {
+        // The rules deny a direct read of assignments owned by another mentee.
+        const unavailable = await getDocFromServer(assignmentRef).then(
+          snapshot => snapshot.exists() && snapshot.get('menteeUid') !== user.uid,
+          readError => readError instanceof FirebaseError && readError.code === 'permission-denied'
+        );
+        if (unavailable) {
+          throw new MentorUnavailableError();
+        }
+      }
+
+      throw error;
+    }
   }
 
   async toggleNotInterested(match: Match): Promise<void> {
@@ -201,14 +231,13 @@ export class MatchesService {
       throw new Error('Match ID is required.');
     }
 
-    const auth = getAuth();
+    const { auth, db } = this;
     const user = auth.currentUser;
 
     if (!user) {
       throw new Error('User is not authenticated.');
     }
 
-    const db = getFirestore();
     const matchRef = doc(db, 'matches', match.id);
     const menteeRef = doc(db, 'mentees', user.uid);
 

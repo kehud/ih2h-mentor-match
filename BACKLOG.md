@@ -4,6 +4,12 @@ Feature IDs (`F-xxx`), task IDs (`T-xxx`), and sensor IDs (`S-xxx`) are permanen
 
 **Status.** Planned means scope is approved and implementation is pending. Discovery means the work defines an unresolved part of the product. All V2 priorities are TBD. Acceptance criteria describe observable behavior, with policy choices and numeric targets left open.
 
+## V1 tasks
+
+| ID | Task | Status | Priority | Dependencies | Acceptance criteria | Open decisions |
+| --- | --- | --- | --- | --- | --- | --- |
+| T-008 | Confirm and reconcile final mentor selection | Implemented | TBD | V1 mentee profile and assignment transaction | The saved profile shows a bilingual confirmation and the chosen mentor without navigation. Concurrent failures report a verified saved choice or unavailable mentor. Repeat submissions preserve the original choice, and an admin clear restores the controls. | None. |
+
 ## V2 features
 
 | ID | Feature | Status | Priority | Dependencies | Acceptance criteria | Open decisions |

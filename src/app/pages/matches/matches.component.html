@@ -16,11 +16,23 @@
     </button>
   </header>
 
-  @if (selectionMessage && !isSelectionError()) {
-    <p class="selection-message" role="status" aria-live="polite">{{ languageService.t(selectionMessage) }}</p>
-  }
-
   @if (viewState$ | async; as viewState) {
+    @if (viewState.mentee?.selectedMentorKey) {
+      <section class="match-shell selection-confirmation" aria-labelledby="selection-confirmation-title">
+        <div class="match-card" role="status">
+          <h1 id="selection-confirmation-title">{{ languageService.t('selectionSaved') }}</h1>
+          @if (viewState.selectedMatch; as selectedMatch) {
+            <h2><bdi>{{ selectedMatch.mentorDisplayName }}</bdi></h2>
+          }
+          <p class="mentor-bio">
+            {{ languageService.t('selectionSavedForTeam') }}<br>
+            {{ languageService.t('selectionNextSteps') }}<br>
+            {{ languageService.t('selectionNoAction') }}<br>
+            {{ languageService.t('selectionSupport') }}
+          </p>
+        </div>
+      </section>
+    }
     @if (viewState.hasError) {
       <section class="empty-state matches-error-state">
         <h1>{{ languageService.t('couldNotLoadMatches') }}</h1>
@@ -30,11 +42,13 @@
     } @else {
       @if (viewState.matches; as matches) {
         @if (getActiveMatch(matches); as match) {
-      <section class="matches-intro" aria-labelledby="matches-title">
-        <h1 id="matches-title">{{ languageService.t('yourMentorMatches') }}</h1>
-        <div class="title-decoration" aria-hidden="true"><span></span><b>♥</b><span></span></div>
-        <p>{{ languageService.t('matchesIntro', { count: matches.length }) }}<br>{{ languageService.t('matchesIntroSecondLine') }}</p>
-      </section>
+      @if (!isFinalSelectionLocked(viewState.mentee)) {
+        <section class="matches-intro" aria-labelledby="matches-title">
+          <h1 id="matches-title">{{ languageService.t('yourMentorMatches') }}</h1>
+          <div class="title-decoration" aria-hidden="true"><span></span><b>♥</b><span></span></div>
+          <p>{{ languageService.t('matchesIntro', { count: matches.length }) }}<br>{{ languageService.t('matchesIntroSecondLine') }}</p>
+        </section>
+      }
 
       <section class="match-shell" [attr.aria-label]="languageService.t('mentorMatchPosition', { current: getActiveMatchIndex(matches) + 1, total: matches.length })">
         <article
@@ -163,7 +177,7 @@
     </div>
   }
 
-  @if (selectionMessage && isSelectionError()) {
+  @if (selectionMessage) {
     <div class="auth-transition-overlay selection-error-overlay" role="alert" aria-live="assertive">
       <div>
         <img class="auth-transition-logo" src="assets/ih2h-logo.png" alt="">

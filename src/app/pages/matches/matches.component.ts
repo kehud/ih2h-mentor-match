@@ -9,7 +9,8 @@ import {
   map,
   of,
   shareReplay,
-  switchMap
+  switchMap,
+  tap
 } from 'rxjs';
 
 import { Match } from '../../models/match.model';
@@ -50,14 +51,19 @@ export class MatchesComponent {
   );
   readonly mentee$ = this.menteeService.getCurrentMentee().pipe(
     catchError(() => of(null)),
+    tap(mentee => {
+      if (mentee?.selectedMentorKey) {
+        this.awaitingSavedSelection = false;
+        this.cancelMentorSelection();
+      }
+    }),
     shareReplay({ bufferSize: 1, refCount: true })
   );
   readonly viewState$ = combineLatest([this.matchesState$, this.mentee$]).pipe(
-    map(([{ matches, hasError }, mentee]) => ({
-      matches: this.getVisibleMatches(matches, mentee),
-      hasError,
-      mentee
-    })),
+    map(([{ matches, hasError }, mentee]) => {
+      const selectedMatch = matches.find(match => this.isSelectedMentor(match, mentee));
+      return { matches: this.getVisibleMatches(matches, selectedMatch), hasError, mentee, selectedMatch };
+    }),
     shareReplay({ bufferSize: 1, refCount: true })
   );
   currentMatchIndex = 0;
@@ -67,14 +73,15 @@ export class MatchesComponent {
   isFinalSelectionInProgress = false;
   pendingMentorSelection: Match | null = null;
   feedbackMatchId: string | null = null;
-  private finalSelectionMentorKey: string | null = null;
-  selectionMessage: 'selectionSaved' | 'unavailable' | 'alreadySelected' | 'feedbackActionLimit' | 'error' | null = null;
+  private awaitingSavedSelection = false;
+  selectionMessage: 'unavailable' | 'alreadySelected' | 'feedbackActionLimit' | 'error' | null = null;
   private touchStart: { x: number; y: number } | null = null;
   private suppressDecisionClick = false;
   private loadingStartedAt = Date.now();
   private loadingTimeout: ReturnType<typeof setTimeout> | null = null;
   private swipeFeedbackTimeout: ReturnType<typeof setTimeout> | null = null;
   private visibleMatchIds: string[] = [];
+  private visibleSelectedMatchId: string | undefined;
   swipeTransition: 'outgoing-left' | 'outgoing-right' | 'incoming-left' | 'incoming-right' | null = null;
 
   constructor() {
@@ -83,7 +90,7 @@ export class MatchesComponent {
     this.viewState$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(viewState => {
-        this.reconcileVisibleMatchIndex(viewState.matches);
+        this.reconcileVisibleMatchIndex(viewState.matches, viewState.selectedMatch);
         this.finishLoading();
       });
 
@@ -102,22 +109,21 @@ export class MatchesComponent {
     return matches[this.getActiveMatchIndex(matches)] ?? null;
   }
 
-  private getVisibleMatches(matches: Match[], mentee: Mentee | null): Match[] {
+  private getVisibleMatches(matches: Match[], selectedMatch: Match | undefined): Match[] {
     const visibleMatches = matches.slice(0, 3);
-    const selectedMatchIndex = this.isFinalSelectionLocked(mentee)
-      ? matches.findIndex(match => this.isSelectedMentor(match, mentee))
-      : -1;
-
-    if (selectedMatchIndex >= visibleMatches.length) {
+    if (selectedMatch && !visibleMatches.includes(selectedMatch)) {
       // Retain the saved selection at its original rank, within the display limit.
-      visibleMatches[visibleMatches.length - 1] = matches[selectedMatchIndex];
+      visibleMatches[visibleMatches.length - 1] = selectedMatch;
     }
 
     return visibleMatches;
   }
 
-  private reconcileVisibleMatchIndex(matches: Match[]): void {
-    const currentMatchId = this.visibleMatchIds[this.getActiveMatchIndexFromLength(this.visibleMatchIds.length)];
+  private reconcileVisibleMatchIndex(matches: Match[], selectedMatch: Match | undefined): void {
+    const selectedMatchId = selectedMatch && this.getMatchKey(selectedMatch);
+    const activeMatchId = this.visibleMatchIds[this.getActiveMatchIndexFromLength(this.visibleMatchIds.length)];
+    const currentMatchId = selectedMatchId !== this.visibleSelectedMatchId ? selectedMatchId ?? activeMatchId : activeMatchId;
+    this.visibleSelectedMatchId = selectedMatchId;
 
     if (currentMatchId) {
       const currentMatchIndex = matches.findIndex(match => this.getMatchKey(match) === currentMatchId);
@@ -222,18 +228,11 @@ export class MatchesComponent {
   }
 
   isFinalSelectionLocked(mentee: Mentee | null): boolean {
-    return Boolean(mentee?.selectedMentorKey ?? this.finalSelectionMentorKey);
+    return Boolean(mentee?.selectedMentorKey) || (this.awaitingSavedSelection && !this.isFinalSelectionInProgress);
   }
 
   isSelectedMentor(match: Match, mentee: Mentee | null): boolean {
-    return (mentee?.selectedMentorKey ?? this.finalSelectionMentorKey) === match.mentorKey;
-  }
-
-  isSelectionError(): boolean {
-    return this.selectionMessage === 'unavailable'
-      || this.selectionMessage === 'alreadySelected'
-      || this.selectionMessage === 'feedbackActionLimit'
-      || this.selectionMessage === 'error';
+    return mentee?.selectedMentorKey === match.mentorKey;
   }
 
   dismissSelectionMessage(): void {
@@ -402,27 +401,24 @@ export class MatchesComponent {
     }
 
     this.isFinalSelectionInProgress = true;
+    this.awaitingSavedSelection = true;
     void this.saveFinalSelection(match);
   }
 
   private async saveFinalSelection(match: Match): Promise<void> {
-    if (!match.id) {
-      return;
-    }
-
     this.selectionMessage = null;
     try {
       await this.matchesService.selectMentor(match);
-      this.finalSelectionMentorKey = match.mentorKey;
-      this.selectionMessage = 'selectionSaved';
     } catch (error) {
       if (error instanceof MentorUnavailableError) {
         this.selectionMessage = 'unavailable';
+        this.awaitingSavedSelection = false;
         this.refreshMatches$.next();
       } else if (error instanceof MenteeAlreadySelectedError) {
         this.selectionMessage = 'alreadySelected';
       } else {
         this.selectionMessage = 'error';
+        this.awaitingSavedSelection = false;
         console.error('Failed to save final mentor selection:', error);
       }
     } finally {

@@ -1,0 +1,55 @@
+# MentorMatch backlog
+
+Feature IDs (`F-xxx`), task IDs (`T-xxx`), and sensor IDs (`S-xxx`) are permanent. Keep IDs when titles, scope, or status change. Order follows the approved feature list. Dependencies are proposed planning links and should be confirmed during refinement.
+
+**Status.** Planned means scope is approved and implementation is pending. Discovery means the work defines an unresolved part of the product. All V2 priorities are TBD. Acceptance criteria describe observable behavior, with policy choices and numeric targets left open.
+
+## V2 features
+
+| ID | Feature | Status | Priority | Dependencies | Acceptance criteria | Open decisions |
+| --- | --- | --- | --- | --- | --- | --- |
+| F-001 | Mentor Portal | Planned | TBD | T-001 | A mentor can access their own relationship, next actions, and support options. Cross-relationship access is denied. | Mentor provisioning and what each participant sees are TBD. |
+| F-002 | Meeting Tracking | Planned | TBD | T-001, T-002 | Either participant can log a meeting in a short flow. Retries and reconciled duplicate reports count as one meeting, and conflicting reports can be reviewed. | Required fields, matching window, and edit or dispute workflow are TBD. |
+| F-003 | Relationship Feedback | Planned | TBD | T-001, T-003 | Either participant can submit brief feedback and see who can access it before submitting. Missing feedback is distinguishable from negative feedback. | Prompts, scales, timing, and sharing defaults are TBD. |
+| F-004 | Red Flag | Planned | TBD | T-003, T-004, F-008 | A participant can flag a concern. An authorized reviewer can triage and record a decision. Inactivity alone cannot create a distress assessment. | Categories, triage thresholds, escalation, coverage, and response expectations are TBD. |
+| F-005 | Pause & Resume | Planned | TBD | T-001 | Authorized participants can pause and resume with a recorded status change. Reminders honor a pause. | Allowed actors, consent, reasons, and end states are TBD. |
+| F-006 | Relationship Timeline | Planned | TBD | T-001, T-003, F-002, F-005 | Events appear in order and only permitted details are visible to each role. A reconciled meeting appears once. | Event types, detail visibility, and retention are TBD. |
+| F-007 | Admin Dashboard | Planned extension | TBD | T-001, T-003, T-005 | Staff can review approved relationship activity and follow-up alongside existing matching operations. Restricted details stay access-controlled. | Views, filters, exports, and which indicators staff see are TBD. |
+| F-008 | Support Case Management | Planned | TBD | T-003, T-004 | Authorized staff can triage, assign, update, and close a case with an audit trail and controlled access. | Owners, roles, case states, and escalation or reopening rules are TBD. |
+| F-009 | Smart Notifications | Planned | TBD | T-004, T-006, F-005 | Mentor follow-up reminders honor relationship status and preferences. Retries avoid repeat sends. Sensitive messaging requires human review. | Channels, triggers, timing, limits, and error handling policy are TBD. |
+| F-010 | Relationship Analytics | Planned | TBD | T-003, T-005 | Reports show approved metrics with observation windows, eligible populations, and missing-data handling. Results reconcile with source events. | Metric definitions, aggregation, thresholds, and audience are TBD. |
+| F-011 | Shared Goals | Planned | TBD | T-001, T-003 | Participants can agree on goals and record progress within their relationship, with a history visible to authorized users. | Ownership, templates, progress scale, and review timing are TBD. |
+| F-012 | Mentor Copilot | Planned | TBD | T-003, T-004, F-001 | Mentors can review, edit, or ignore suggestions. The Copilot cannot send messages or initiate sensitive interventions on its own. | Suggestion scope, data boundaries, evaluation, and provider or cost are TBD. |
+| F-013 | Smart Rematching | Planned | TBD | T-004, T-007, F-005 | Staff can review rematch options and approve an explicit transition. The existing ranking and assignment integrity checks remain in force. | Eligibility, consent, handoff, and how refreshed candidates enter the matching model are TBD. |
+| F-014 | Weekly Digest | Planned | TBD | T-003, T-006, F-006 | A digest uses role-appropriate activity and next steps. Retries avoid repeated delivery for the same period. | Recipients, delivery day and time, channel, content, and preferences are TBD. |
+| F-015 | Continuous Learning | Planned | TBD | T-004, T-005, F-010 | Staff can review patterns, propose changes, and record approval before changes affect workflows or matching. | Review cadence, success measures, approval owner, and evaluation method are TBD. |
+
+## Cross-feature tasks
+
+| ID | Task | Status | Priority | Dependencies | Acceptance criteria | Open decisions |
+| --- | --- | --- | --- | --- | --- | --- |
+| T-001 | Define relationship identity and access | Discovery | TBD | V1 matching and assignment | Define participant and staff access tied to an existing assignment. Cover authorization, relationship history, and compatibility with existing data. | Mentor sign-in, identity mapping, and relationship lifecycle are TBD. |
+| T-002 | Design meeting deduplication | Discovery | TBD | T-001 | Describe tests for retries, simultaneous reports, two distinct nearby meetings, corrections, and conflicts that need review. Preserve attribution for both reporters. | Event identity, matching tolerance, and merge authority are TBD. |
+| T-003 | Define privacy, visibility, and retention | Discovery | TBD | T-001 | Document who can see, export, or remove each class of feedback, events, and support records. Minimize collected data. | Consent, access, audit, and retention policies are TBD. |
+| T-004 | Design human review and escalation | Discovery | TBD | T-003 | Document the authorized reviewer, review record, and safe handling of sensitive concerns. Include an inactivity-only scenario with no distress inference. | Reviewer coverage, routes, service expectations, and approval roles are TBD. |
+| T-005 | Specify and validate relationship sensors | Discovery | TBD | T-001, T-003 | Approve each signal's source, meaning, coverage, window, and missing-data treatment before using it in reporting or automation. Test against known examples. | See sensor register. All definitions and thresholds are TBD. |
+| T-006 | Evaluate notifications and free-tier feasibility | Discovery | TBD | T-003 | Estimate Firebase reads, writes, storage, and scheduling needs for reminders and digests. Verify preference handling and duplicate-send protection before enabling delivery. | Delivery mechanism, capacity targets, and any paid infrastructure decision are TBD. |
+| T-007 | Define the rematching transition | Discovery | TBD | T-001, T-003, T-004 | Specify how to review, approve, and audit a transfer while keeping history and enforcing existing assignment integrity. | Candidate source, consent, closure rules, and override permissions are TBD. |
+
+## Relationship sensors
+
+All sensors are in **Discovery** under `T-005`. Priority, metric definition, measurement window, and thresholds are **TBD** for every sensor. Candidate evidence describes possible inputs. Missing data stays visible as unknown. No signal independently authorizes a sensitive intervention.
+
+| ID | Sensor | Candidate evidence | Acceptance criteria | Open definition or decision |
+| --- | --- | --- | --- | --- |
+| S-001 | Engagement | Approved participant activity events | Validate that recorded activity is attributable and missing activity is represented explicitly. | Qualifying actions, weighting, denominator, and window are TBD. |
+| S-002 | Meeting frequency | Reconciled meeting records | Count each reported meeting once, including when both parties report it. | Reporting period, eligible relationship states, and expected cadence are TBD. |
+| S-003 | Meeting quality | Optional meeting-specific feedback | Keep missing responses separate and limit visibility to approved roles. | Prompt, scale, aggregation, and minimum response coverage are TBD. |
+| S-004 | Inactivity | Time since an approved activity event | Account for pauses and incomplete data. An inactivity signal alone cannot imply psychological distress. | Qualifying activity, clock, exemptions, and thresholds are TBD. |
+| S-005 | Satisfaction | Optional relationship check-ins | Distinguish missing responses and retain each participant's input according to access rules. | Prompt, scale, audience, and aggregation are TBD. |
+| S-006 | Goal progress | Shared goal updates | Trace a reported value to approved goal events and distinguish absent goals from absent progress updates. | Progress units, rollup, and handling of changed goals are TBD. |
+| S-007 | Red flags | Submitted concerns and human-reviewed dispositions | Restrict access and distinguish a submitted flag from a reviewed decision. | Categories, severity labels, and human triage criteria are TBD. |
+| S-008 | Support requests | Requests from participants and case records | Trace requests to their source and avoid double-counting when a request becomes a case. | Qualifying requests, grouping, and reporting categories are TBD. |
+| S-009 | Relationship status | Authorized status transitions | Derive current status and history from recorded transitions, with explicit handling for unknown status. | State names, allowed transitions, and derived statuses are TBD. |
+| S-010 | Response time | Approved request or contact events and recorded replies | Distinguish an unanswered request from a measured response. | Measured actors and events, clock, pauses, and exclusions are TBD. |
+| S-011 | RLTV | TBD | Require an approved, reproducible specification and validation before instrumenting or reporting RLTV. | Name expansion, purpose, unit, formula, inputs, and appropriate use are TBD. |

@@ -1,0 +1,32 @@
+# MentorMatch changelog
+
+## V1.0 — Matching & Onboarding
+
+This baseline describes repository commit `da9c562`. **Implemented** means the capability exists in source. **Tested** identifies what the checked-in tests exercise. **Released** identifies the artifact with deployment evidence. The version heading describes product scope.
+
+### Implemented
+
+| Capability | Repository evidence |
+| --- | --- |
+| Bilingual sign-in, password setup, and recovery | Hebrew and English login and password setup screens, Firebase Auth action-code validation and password setup, plus Firebase's built-in recovery email. See [routes](src/app/app.routes.ts), [password setup](src/app/pages/password-setup/password-setup.component.ts), and [Auth service](src/app/services/auth.service.ts). |
+| Ranked mentee recommendations | Displays up to three available mentors in original rank order. Live assignment changes promote the next available match. Existing selections stay visible and locked. The display cap leaves imported match documents intact. See the [dashboard](src/app/pages/matches/matches.component.ts) and [matches service](src/app/services/matches.service.ts). |
+| Match feedback, final selection, and first events | Mentees can mark a candidate as not of interest or undo it within the feedback action limit. Final selection atomically updates the match, mentee profile, and exclusive assignment. First login and first selection timestamps are recorded and protected. See the [matches service](src/app/services/matches.service.ts), [Auth service](src/app/services/auth.service.ts), and [Firestore rules](firestore.rules). |
+| Matching administration | Admins can view cohort statistics, filter and sort mentees, export dashboard data, review mentor availability and match details, manage selections, and remove eligible matches. Removal is guarded against current selections and assignments in the service and repository rules. See the [admin page](src/app/pages/admin/admin.component.ts) and [admin service](src/app/services/admin.service.ts). |
+| Workbook import and account provisioning | The operator can preview or replace the complete match set for each workbook mentee. Existing Auth accounts are reused. Replacement clears current selections and owned assignments for the affected mentees and preserves first-selection history. See the [import script](scripts/import-matches.mjs) and [operator documentation](README.md#replace-matches-by-mentee-email). |
+| Administrative password reset | The operator can preview or rotate passwords by email while retaining account UIDs, profiles, selections, and assignments. Reset session records cooperate with Firestore rules to block stale access. See the [reset script](scripts/reset-passwords.mjs) and [reset session handling](scripts/password-reset-session.mjs). |
+| Operator-run welcome and reset emails | The local CLI can select recipients from private CSV exports or Firestore, preview recipients, and send one-time password setup links through Gmail. Delivery tracking helps avoid duplicate attempts. See the [mailer](scripts/send-welcome-emails.mjs) and [operator documentation](README.md#send-setup-and-reset-emails-locally). |
+
+### Tested
+
+The browser, Firestore rules and admin service, import, password reset, and mailer suites passed locally for this baseline (98 tests).
+
+- Browser tests cover ranked fallback, fewer than three available matches, an existing lower-ranked selection, admin cohort filters and exports, match removal, login feedback, and password action parsing. See [matches tests](src/app/pages/matches/matches.component.spec.ts), [admin cohort tests](src/app/pages/admin/admin-cohorts.spec.ts), [admin removal tests](src/app/pages/admin/admin.component.spec.ts), [login tests](src/app/pages/login/login.component.spec.ts), and [password action tests](src/app/pages/password-setup/password-action.spec.ts).
+- Local Firestore emulator tests cover protected match removal, selection and assignment transactions for admin operations, immutable first events, and reset-session access restrictions. See [rules tests](scripts/test-match-removal.rules.mjs), [admin service tests](scripts/test-admin-service.mjs), [first-event tests](scripts/test-first-events.rules.mjs), and [reset-session rules tests](scripts/test-password-reset-sessions.rules.mjs).
+- The import and reset suites exercise local Auth and Firestore for account reuse, complete match replacement, password setup, reset recovery, and retry behavior. Mailer tests use mocks for delivery, recipient validation, action-link handling, and duplicate-send protection. See [import tests](scripts/import-emulator.test.mjs), [password reset tests](scripts/reset-passwords-emulator.test.mjs), and [mailer tests](scripts/send-welcome-emails.test.mjs).
+
+### Released
+
+- **Firebase Hosting web application.** The [live Hosting workflow](.github/workflows/firebase-hosting-live.yml) successfully built and deployed `da9c562` to the live Hosting channel, including the ranked mentee dashboard and the existing sign-in, password setup, and admin pages. [Successful deployment run](https://github.com/kehud/ih2h-mentor-match/actions/runs/47119667061)
+- **Firestore rules and operator tools.** Current production activation of the repository rules and execution of the import, password reset, and Gmail operator tools are unverified by the Hosting workflow. The [repository's admin maintenance notes](README.md#admin-match-and-mentor-maintenance) record a historical rules mismatch for admin match removal.
+
+The V2 relationship capabilities are tracked in the [roadmap](ROADMAP.md#v20--relationship-intelligence--proactive-support) and [backlog](BACKLOG.md#v2-features).

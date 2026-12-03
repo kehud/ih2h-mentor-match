@@ -53,7 +53,11 @@ export class MatchesComponent {
     shareReplay({ bufferSize: 1, refCount: true })
   );
   readonly viewState$ = combineLatest([this.matchesState$, this.mentee$]).pipe(
-    map(([matchesState, mentee]) => ({ ...matchesState, mentee })),
+    map(([{ matches, hasError }, mentee]) => ({
+      matches: this.getVisibleMatches(matches, mentee),
+      hasError,
+      mentee
+    })),
     shareReplay({ bufferSize: 1, refCount: true })
   );
   currentMatchIndex = 0;
@@ -96,6 +100,20 @@ export class MatchesComponent {
 
   getActiveMatch(matches: Match[]): Match | null {
     return matches[this.getActiveMatchIndex(matches)] ?? null;
+  }
+
+  private getVisibleMatches(matches: Match[], mentee: Mentee | null): Match[] {
+    const visibleMatches = matches.slice(0, 3);
+    const selectedMatchIndex = this.isFinalSelectionLocked(mentee)
+      ? matches.findIndex(match => this.isSelectedMentor(match, mentee))
+      : -1;
+
+    if (selectedMatchIndex >= visibleMatches.length) {
+      // Retain the saved selection at its original rank, within the display limit.
+      visibleMatches[visibleMatches.length - 1] = matches[selectedMatchIndex];
+    }
+
+    return visibleMatches;
   }
 
   private reconcileVisibleMatchIndex(matches: Match[]): void {

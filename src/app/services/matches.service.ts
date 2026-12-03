@@ -78,6 +78,11 @@ export class MatchesService {
         let currentMatches: Match[] = [];
 
         const publishAvailableMatches = () => {
+          // Wait for availability before publishing the ranked matches.
+          if (currentMatches.some(match => !mentorAssignments.has(match.mentorKey))) {
+            return;
+          }
+
           subscriber.next(
             currentMatches.filter(match => {
               const assignment = mentorAssignments.get(match.mentorKey);

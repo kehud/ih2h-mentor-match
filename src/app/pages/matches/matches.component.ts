@@ -59,9 +59,17 @@ export class MatchesComponent {
     )),
     shareReplay({ bufferSize: 1, refCount: true })
   );
-  readonly mentee$ = this.menteeService.getCurrentMentee().pipe(
-    catchError(() => of(null)),
-    tap(mentee => {
+  private readonly menteeSession$ = this.menteeService.getMenteeSession().pipe(
+    tap(({ signedIn, mentee }) => {
+      if (!signedIn) {
+        this.pendingMentorSelection = null;
+        this.showSelectionSuccess = false;
+        this.selectionMessage = null;
+        if (!this.isLoggingOut) {
+          void this.router.navigateByUrl('/login', { replaceUrl: true });
+        }
+      }
+
       const mentorKey = mentee?.selectedMentorKey;
       if (this.savedMentorKey && this.savedMentorKey !== mentorKey) {
         this.showSelectionSuccess = false;
@@ -71,11 +79,13 @@ export class MatchesComponent {
         this.awaitingSavedSelection = false;
         this.cancelMentorSelection();
       }
-    }),
-    shareReplay({ bufferSize: 1, refCount: true })
+    })
   );
-  readonly viewState$ = combineLatest([this.matchesState$, this.mentee$]).pipe(
-    map(([{ matches, hasError }, mentee]) => {
+  readonly viewState$ = combineLatest([this.matchesState$, this.menteeSession$]).pipe(
+    map(([{ matches, hasError }, { signedIn, mentee }]) => {
+      if (!signedIn) {
+        return null;
+      }
       const mentorKey = mentee?.selectedMentorKey;
       const selectedMatch = mentorKey
         ? matches.find(match => match.id === mentee?.selectedMatchId && match.mentorKey === mentorKey)
@@ -110,7 +120,7 @@ export class MatchesComponent {
     this.viewState$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(viewState => {
-        this.reconcileVisibleMatchIndex(viewState.matches);
+        this.reconcileVisibleMatchIndex(viewState?.matches ?? []);
         this.finishLoading();
       });
 

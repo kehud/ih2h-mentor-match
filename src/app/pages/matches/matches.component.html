@@ -197,7 +197,7 @@
     <dialog appMentorModal class="mentor-dialog" aria-labelledby="final-selection-confirmation" aria-describedby="final-selection-description"
       (cancel)="$event.preventDefault(); cancelMentorSelection()">
       <h2 id="final-selection-confirmation">{{ languageService.t('confirmMentorHeading') }}</h2>
-      <p class="mentor-dialog-name"><bdi>{{ mentor.mentorDisplayName }}</bdi></p>
+      <p class="mentor-dialog-name"><bdi>{{ getMentorFirstName(mentor.mentorDisplayName) }}</bdi></p>
       <p id="final-selection-description">{{ languageService.t('confirmMentorSelection') }}</p>
       <div class="selection-modal-actions">
         <button class="matches-retry" type="button" autofocus [disabled]="isFinalSelectionInProgress" (click)="cancelMentorSelection()">{{ languageService.t('cancel') }}</button>

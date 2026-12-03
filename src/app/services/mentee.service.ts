@@ -5,10 +5,14 @@ import {
   doc,
   docData
 } from '@angular/fire/firestore';
-import { Observable, of } from 'rxjs';
-import { switchMap } from 'rxjs/operators';
+import { Observable, catchError, map, of, switchMap } from 'rxjs';
 
 import { Mentee } from '../models/mentee.model';
+
+export interface MenteeSession {
+  signedIn: boolean;
+  mentee: Mentee | null;
+}
 
 @Injectable({
   providedIn: 'root'
@@ -17,11 +21,11 @@ export class MenteeService {
   private readonly auth = inject(Auth);
   private readonly firestore = inject(Firestore);
 
-  getCurrentMentee(): Observable<Mentee | null> {
+  getMenteeSession(): Observable<MenteeSession> {
     return authState(this.auth).pipe(
       switchMap(user => {
         if (!user) {
-          return of(null);
+          return of({ signedIn: false, mentee: null });
         }
 
         const menteeRef = doc(
@@ -29,7 +33,10 @@ export class MenteeService {
           `mentees/${user.uid}`
         );
 
-        return docData(menteeRef) as Observable<Mentee>;
+        return (docData(menteeRef) as Observable<Mentee | undefined>).pipe(
+          map(mentee => ({ signedIn: true, mentee: mentee ?? null })),
+          catchError(() => of({ signedIn: true, mentee: null }))
+        );
       })
     );
   }

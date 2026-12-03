@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
-import { BehaviorSubject } from 'rxjs';
+import { Router, provideRouter } from '@angular/router';
+import { BehaviorSubject, combineLatest, map } from 'rxjs';
 
 import { Match } from '../../models/match.model';
 import { Mentee } from '../../models/mentee.model';
@@ -14,6 +14,7 @@ describe('MatchesComponent mentor selection', () => {
   let fixture: ComponentFixture<MatchesComponent>;
   let availableMatches: BehaviorSubject<Match[]>;
   let mentee: BehaviorSubject<Mentee | null>;
+  let signedIn: BehaviorSubject<boolean>;
   let matches: Match[];
   let dashboard: HTMLElement;
   let service: jasmine.SpyObj<MatchesService>;
@@ -46,6 +47,7 @@ describe('MatchesComponent mentor selection', () => {
     }));
     availableMatches = new BehaviorSubject(matches);
     mentee = new BehaviorSubject<Mentee | null>(profile);
+    signedIn = new BehaviorSubject(true);
     service = jasmine.createSpyObj<MatchesService>('MatchesService', ['getMyMatches', 'selectMentor']);
     service.getMyMatches.and.returnValue(availableMatches);
     service.selectMentor.and.resolveTo();
@@ -59,7 +61,14 @@ describe('MatchesComponent mentor selection', () => {
         provideRouter([]),
         { provide: AuthService, useValue: {} },
         { provide: MatchesService, useValue: service },
-        { provide: MenteeService, useValue: { getCurrentMentee: () => mentee } }
+        {
+          provide: MenteeService,
+          useValue: {
+            getMenteeSession: () => combineLatest([signedIn, mentee]).pipe(
+              map(([signedIn, mentee]) => ({ signedIn, mentee }))
+            )
+          }
+        }
       ]
     });
     TestBed.inject(LanguageService).setLanguage('en');
@@ -121,6 +130,19 @@ describe('MatchesComponent mentor selection', () => {
     expect(dashboard.querySelector('.empty-state')).not.toBeNull();
   }));
 
+  it('hides matches immediately and redirects if the session ends while the dashboard is open', fakeAsync(() => {
+    const navigate = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+    render();
+    openConfirmation();
+
+    signedIn.next(false);
+    availableMatches.next([]);
+    fixture.detectChanges();
+
+    expect(navigate).toHaveBeenCalledOnceWith('/login', { replaceUrl: true });
+    expect(dashboard.querySelector('.match-shell, .my-mentor, .empty-state, dialog')).toBeNull();
+  }));
+
   it('shows only the selected lower-ranked mentor and preserves full-profile access', fakeAsync(() => {
     mentee.next(savedProfile(5));
     availableMatches.next(matches.map(match => match.rank === 5 ? { ...match, decision: 'selected' } : match));
@@ -151,9 +173,15 @@ describe('MatchesComponent mentor selection', () => {
 
     const dialog = dashboard.querySelector<HTMLDialogElement>('dialog')!;
     expect(dialog.open).toBeTrue();
-    expect(dialog.textContent).toContain('Mentor1 Example');
+    expect(dialog.querySelector('.mentor-dialog-name')?.textContent?.trim()).toBe('Mentor1');
+    expect(dialog.textContent).not.toContain('Example');
     expect(dialog.textContent).toContain('This selection is final');
     expect(getComputedStyle(dialog).backgroundColor).toBe('rgb(255, 255, 255)');
+    TestBed.inject(LanguageService).setLanguage('he');
+    fixture.detectChanges();
+    expect(dialog.querySelector('.mentor-dialog-name')?.textContent?.trim()).toBe('Mentor1');
+    expect(dialog.textContent).toContain('אישור בחירת המנטור');
+    expect(dialog.textContent).not.toContain('Example');
     button('.selection-modal-actions button').click();
     fixture.detectChanges();
     expect(dashboard.querySelector('dialog')).toBeNull();
@@ -187,6 +215,7 @@ describe('MatchesComponent mentor selection', () => {
     const success = dashboard.querySelector<HTMLDialogElement>('.mentor-success-dialog')!;
     expect(success.open).toBeTrue();
     expect(success.textContent).toContain('Your mentor selection has been saved!');
+    expect(success.textContent).not.toContain('Example');
     expect(success.textContent).toContain('will coordinate the introduction and contact you');
     expect(success.querySelector('.mentor-success-check')?.textContent).toBe('✓');
 
@@ -194,6 +223,7 @@ describe('MatchesComponent mentor selection', () => {
     language.setLanguage('he');
     fixture.detectChanges();
     expect(success.textContent).toContain('בחירת המנטור שלך נקלטה בהצלחה!');
+    expect(success.textContent).not.toContain('Example');
     expect(success.querySelector('button')?.textContent).toContain('למנטור שלי');
     language.setLanguage('en');
     mentee.next(savedProfile(1));

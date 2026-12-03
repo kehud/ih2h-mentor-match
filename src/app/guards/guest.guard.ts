@@ -1,18 +1,20 @@
 import { inject } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
-import { Auth, authState } from '@angular/fire/auth';
-import { map, take } from 'rxjs/operators';
+import { AuthService } from '../services/auth.service';
 
-export const guestGuard: CanActivateFn = () => {
-  const auth = inject(Auth);
+export const guestGuard: CanActivateFn = async () => {
+  const auth = inject(AuthService);
   const router = inject(Router);
+  const user = await auth.getRestoredUser();
 
-  return authState(auth).pipe(
-    take(1),
-    map(user => {
-      return user
-        ? router.parseUrl('/matches')
-        : true;
-    })
-  );
+  if (!user) {
+    return true;
+  }
+
+  const role = await auth.getRole(user.uid);
+  if (auth.uid !== user.uid) {
+    return true;
+  }
+
+  return router.createUrlTree([role === 'admin' ? '/admin' : '/matches']);
 };

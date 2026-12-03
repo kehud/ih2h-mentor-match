@@ -1,5 +1,5 @@
-import { Component, DestroyRef, inject } from '@angular/core';
-import { AsyncPipe } from '@angular/common';
+import { AfterViewInit, Component, DestroyRef, Directive, ElementRef, inject, viewChild } from '@angular/core';
+import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -26,12 +26,21 @@ import { MenteeService } from '../../services/mentee.service';
 import { AuthService } from '../../services/auth.service';
 import { LanguageService } from '../../services/language.service';
 
+@Directive({ selector: 'dialog[appMentorModal]' })
+class MentorModalDirective implements AfterViewInit {
+  private readonly dialog = inject<ElementRef<HTMLDialogElement>>(ElementRef);
+
+  ngAfterViewInit(): void {
+    this.dialog.nativeElement.showModal();
+  }
+}
+
 @Component({
   selector: 'app-matches',
   standalone: true,
-  imports: [AsyncPipe, RouterLink],
+  imports: [AsyncPipe, NgTemplateOutlet, RouterLink, MentorModalDirective],
   templateUrl: './matches.component.html',
-  styleUrl: './matches.component.scss'
+  styleUrls: ['./matches.component.scss', './my-mentor.scss']
 })
 export class MatchesComponent {
   private readonly matchesService = inject(MatchesService);
@@ -41,6 +50,7 @@ export class MatchesComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly refreshMatches$ = new BehaviorSubject<void>(undefined);
+  private readonly myMentorTitle = viewChild<ElementRef<HTMLHeadingElement>>('myMentorTitle');
 
   readonly matchesState$ = this.refreshMatches$.pipe(
     switchMap(() => this.matchesService.getMyMatches().pipe(
@@ -52,7 +62,12 @@ export class MatchesComponent {
   readonly mentee$ = this.menteeService.getCurrentMentee().pipe(
     catchError(() => of(null)),
     tap(mentee => {
-      if (mentee?.selectedMentorKey) {
+      const mentorKey = mentee?.selectedMentorKey;
+      if (this.savedMentorKey && this.savedMentorKey !== mentorKey) {
+        this.showSelectionSuccess = false;
+      }
+      this.savedMentorKey = mentorKey;
+      if (mentorKey) {
         this.awaitingSavedSelection = false;
         this.cancelMentorSelection();
       }
@@ -61,8 +76,12 @@ export class MatchesComponent {
   );
   readonly viewState$ = combineLatest([this.matchesState$, this.mentee$]).pipe(
     map(([{ matches, hasError }, mentee]) => {
-      const selectedMatch = matches.find(match => this.isSelectedMentor(match, mentee));
-      return { matches: this.getVisibleMatches(matches, selectedMatch), hasError, mentee, selectedMatch };
+      const mentorKey = mentee?.selectedMentorKey;
+      const selectedMatch = mentorKey
+        ? matches.find(match => match.id === mentee?.selectedMatchId && match.mentorKey === mentorKey)
+          ?? matches.find(match => match.mentorKey === mentorKey)
+        : undefined;
+      return { matches: mentorKey ? [] : matches.slice(0, 3), hasError, mentee, selectedMatch };
     }),
     shareReplay({ bufferSize: 1, refCount: true })
   );
@@ -72,8 +91,10 @@ export class MatchesComponent {
   isLoggingOut = false;
   isFinalSelectionInProgress = false;
   pendingMentorSelection: Match | null = null;
+  showSelectionSuccess = false;
   feedbackMatchId: string | null = null;
   private awaitingSavedSelection = false;
+  private savedMentorKey: string | undefined;
   selectionMessage: 'unavailable' | 'alreadySelected' | 'feedbackActionLimit' | 'error' | null = null;
   private touchStart: { x: number; y: number } | null = null;
   private suppressDecisionClick = false;
@@ -81,7 +102,6 @@ export class MatchesComponent {
   private loadingTimeout: ReturnType<typeof setTimeout> | null = null;
   private swipeFeedbackTimeout: ReturnType<typeof setTimeout> | null = null;
   private visibleMatchIds: string[] = [];
-  private visibleSelectedMatchId: string | undefined;
   swipeTransition: 'outgoing-left' | 'outgoing-right' | 'incoming-left' | 'incoming-right' | null = null;
 
   constructor() {
@@ -90,7 +110,7 @@ export class MatchesComponent {
     this.viewState$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(viewState => {
-        this.reconcileVisibleMatchIndex(viewState.matches, viewState.selectedMatch);
+        this.reconcileVisibleMatchIndex(viewState.matches);
         this.finishLoading();
       });
 
@@ -109,21 +129,8 @@ export class MatchesComponent {
     return matches[this.getActiveMatchIndex(matches)] ?? null;
   }
 
-  private getVisibleMatches(matches: Match[], selectedMatch: Match | undefined): Match[] {
-    const visibleMatches = matches.slice(0, 3);
-    if (selectedMatch && !visibleMatches.includes(selectedMatch)) {
-      // Retain the saved selection at its original rank, within the display limit.
-      visibleMatches[visibleMatches.length - 1] = selectedMatch;
-    }
-
-    return visibleMatches;
-  }
-
-  private reconcileVisibleMatchIndex(matches: Match[], selectedMatch: Match | undefined): void {
-    const selectedMatchId = selectedMatch && this.getMatchKey(selectedMatch);
-    const activeMatchId = this.visibleMatchIds[this.getActiveMatchIndexFromLength(this.visibleMatchIds.length)];
-    const currentMatchId = selectedMatchId !== this.visibleSelectedMatchId ? selectedMatchId ?? activeMatchId : activeMatchId;
-    this.visibleSelectedMatchId = selectedMatchId;
+  private reconcileVisibleMatchIndex(matches: Match[]): void {
+    const currentMatchId = this.visibleMatchIds[this.getActiveMatchIndexFromLength(this.visibleMatchIds.length)];
 
     if (currentMatchId) {
       const currentMatchIndex = matches.findIndex(match => this.getMatchKey(match) === currentMatchId);
@@ -229,10 +236,6 @@ export class MatchesComponent {
 
   isFinalSelectionLocked(mentee: Mentee | null): boolean {
     return Boolean(mentee?.selectedMentorKey) || (this.awaitingSavedSelection && !this.isFinalSelectionInProgress);
-  }
-
-  isSelectedMentor(match: Match, mentee: Mentee | null): boolean {
-    return mentee?.selectedMentorKey === match.mentorKey;
   }
 
   dismissSelectionMessage(): void {
@@ -393,6 +396,12 @@ export class MatchesComponent {
     }
   }
 
+  closeSelectionSuccess(dialog: HTMLDialogElement): void {
+    dialog.close();
+    this.showSelectionSuccess = false;
+    this.myMentorTitle()?.nativeElement.focus();
+  }
+
   confirmMentorSelection(): void {
     const match = this.pendingMentorSelection;
 
@@ -409,6 +418,9 @@ export class MatchesComponent {
     this.selectionMessage = null;
     try {
       await this.matchesService.selectMentor(match);
+      if (!this.destroyRef.destroyed) {
+        this.showSelectionSuccess = this.awaitingSavedSelection || this.savedMentorKey === match.mentorKey;
+      }
     } catch (error) {
       if (error instanceof MentorUnavailableError) {
         this.selectionMessage = 'unavailable';

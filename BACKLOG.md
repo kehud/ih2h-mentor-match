@@ -9,6 +9,7 @@ Feature IDs (`F-xxx`), task IDs (`T-xxx`), and sensor IDs (`S-xxx`) are permanen
 | ID | Task | Status | Priority | Dependencies | Acceptance criteria | Open decisions |
 | --- | --- | --- | --- | --- | --- | --- |
 | T-008 | Confirm and reconcile final mentor selection | Implemented | TBD | V1 mentee profile and assignment transaction | The saved profile shows a bilingual confirmation and the chosen mentor without navigation. Concurrent failures report a verified saved choice or unavailable mentor. Repeat submissions preserve the original choice, and an admin clear restores the controls. | None. |
+| T-009 | Show My Mentor after selection | Implemented | TBD | T-008 | On the existing route, confirmation names the mentor and a successful submission opens a one-time success dialog. The saved profile shows only the selected mentor and what happens next, in Hebrew or English. An admin clear returns the mentee to recommendations. | None. |
 
 ## V2 features
 

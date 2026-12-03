@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- The mentee dashboard shows a persistent Hebrew or English confirmation from the saved profile, with the selected mentor visible on return and without carousel navigation. Clearing the selection as an admin restores the mentee's choice controls in the open dashboard. See the [dashboard](src/app/pages/matches/matches.component.html).
+- The mentee dashboard shows a **My Mentor** view once a selection is saved. It keeps the chosen mentor's profile and introduction next steps visible on return. The confirmation dialog names the mentor, and a successful submission opens a one-time confirmation with a **View my mentor** button. Both dialogs and the view support Hebrew and English. Clearing the selection as an admin restores recommendations. See the [dashboard](src/app/pages/matches/matches.component.html).
 - Failed submissions reconcile against the server. A saved identical choice counts as success, a different saved choice shows the already-selected message, and a competing assignment shows the unavailable message and refreshes the available matches. See the [matches service](src/app/services/matches.service.ts).
-- Browser tests cover confirmation, double-clicks, reload during submission, bilingual copy, and restoring the controls after a clear. Firestore emulator regressions cover concurrent tabs, competing mentees, and retrying a saved choice. See the [browser tests](src/app/pages/matches/matches.component.spec.ts) and [emulator tests](scripts/test-mentee-selection.mjs).
+- Browser tests cover cancellation, double-clicks, the one-time success dialog, the selected mentor's full profile, reload, Hebrew RTL, and returning to recommendations after a clear. Firestore emulator regressions cover concurrent tabs, competing mentees, and retrying a saved choice. See the [browser tests](src/app/pages/matches/matches.component.spec.ts) and [emulator tests](scripts/test-mentee-selection.mjs).
 
 ## V1.0 — Matching & Onboarding
 

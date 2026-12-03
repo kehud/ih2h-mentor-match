@@ -18,22 +18,69 @@
 
   @if (viewState$ | async; as viewState) {
     @if (viewState.mentee?.selectedMentorKey) {
-      <section class="match-shell selection-confirmation" aria-labelledby="selection-confirmation-title">
-        <div class="match-card" role="status">
-          <h1 id="selection-confirmation-title">{{ languageService.t('selectionSaved') }}</h1>
-          @if (viewState.selectedMatch; as selectedMatch) {
-            <h2><bdi>{{ selectedMatch.mentorDisplayName }}</bdi></h2>
-          }
-          <p class="mentor-bio">
-            {{ languageService.t('selectionSavedForTeam') }}<br>
-            {{ languageService.t('selectionNextSteps') }}<br>
-            {{ languageService.t('selectionNoAction') }}<br>
-            {{ languageService.t('selectionSupport') }}
-          </p>
-        </div>
+      <section class="my-mentor" aria-labelledby="my-mentor-title">
+        <h1 id="my-mentor-title" #myMentorTitle tabindex="-1">{{ languageService.t('myMentor') }}</h1>
+        @if (viewState.selectedMatch; as mentor) {
+          <article class="my-mentor-card" aria-labelledby="selected-mentor-name">
+            <header class="my-mentor-header">
+              <p>{{ languageService.t('yourSelectedMentor') }}</p>
+              <h2 id="selected-mentor-name"><bdi>{{ mentor.mentorDisplayName }}</bdi></h2>
+            </header>
+            <div class="my-mentor-body">
+              <ng-container [ngTemplateOutlet]="mentorOverview" [ngTemplateOutletContext]="{ $implicit: mentor }" />
+              @let areas = getConnectionAreas(mentor);
+              @let reasons = getLocalizedArray(mentor.reasons);
+              @if (areas.length) {
+                <section class="mentor-connections">
+                  <h3 class="mentor-section-label">{{ languageService.t('areasOfConnection') }}</h3>
+                  <div class="area-pills">
+                    @for (area of areas.slice(0, 3); track $index) {
+                      <span>{{ area }}</span>
+                    }
+                  </div>
+                </section>
+              }
+              @if (reasons.length || areas.length > 3) {
+                <details class="my-mentor-profile">
+                  <summary>
+                    <span class="profile-expand-label">{{ languageService.t('viewFullProfile') }}</span>
+                    <span class="profile-collapse-label">{{ languageService.t('showLess') }}</span>
+                  </summary>
+                  <div class="my-mentor-extra">
+                    @if (areas.length > 3) {
+                      <div class="area-pills">
+                        @for (area of areas.slice(3); track $index) {
+                          <span>{{ area }}</span>
+                        }
+                      </div>
+                    }
+                    @if (reasons.length) {
+                      <h3 class="mentor-section-label">{{ languageService.t('whyGoodFit') }}</h3>
+                      <ul>
+                        @for (reason of reasons; track $index) {
+                          <li>{{ reason }}</li>
+                        }
+                      </ul>
+                    }
+                  </div>
+                </details>
+              }
+            </div>
+          </article>
+        } @else {
+          <div class="my-mentor-card my-mentor-body">
+            <p class="mentor-bio">{{ languageService.t('selectedMentorProfileUnavailable') }}</p>
+            <button class="matches-retry" type="button" (click)="retryMatches()">{{ languageService.t('tryAgain') }}</button>
+          </div>
+        }
+        <section class="my-mentor-next" aria-labelledby="my-mentor-next-title">
+          <h2 id="my-mentor-next-title">{{ languageService.t('mentorNextHeading') }}</h2>
+          <p>{{ languageService.t('selectionNextSteps') }} {{ languageService.t('selectionNoAction') }}</p>
+        </section>
       </section>
-    }
-    @if (viewState.hasError) {
+    } @else if (isFinalSelectionLocked(viewState.mentee)) {
+      <p class="empty-state" role="status">{{ languageService.t('preparingMyMentor') }}</p>
+    } @else if (viewState.hasError) {
       <section class="empty-state matches-error-state">
         <h1>{{ languageService.t('couldNotLoadMatches') }}</h1>
         <p>{{ languageService.t('pleaseTryAgain') }}</p>
@@ -42,13 +89,11 @@
     } @else {
       @if (viewState.matches; as matches) {
         @if (getActiveMatch(matches); as match) {
-      @if (!isFinalSelectionLocked(viewState.mentee)) {
         <section class="matches-intro" aria-labelledby="matches-title">
           <h1 id="matches-title">{{ languageService.t('yourMentorMatches') }}</h1>
           <div class="title-decoration" aria-hidden="true"><span></span><b>♥</b><span></span></div>
           <p>{{ languageService.t('matchesIntro', { count: matches.length }) }}<br>{{ languageService.t('matchesIntroSecondLine') }}</p>
         </section>
-      }
 
       <section class="match-shell" [attr.aria-label]="languageService.t('mentorMatchPosition', { current: getActiveMatchIndex(matches) + 1, total: matches.length })">
         <article
@@ -72,17 +117,7 @@
           <div class="mentor-overview">
             <div class="mentor-details">
               <h2>{{ getMentorFirstName(match.mentorDisplayName) }}</h2>
-              <section class="mentor-introduction">
-                <h3 class="mentor-section-label">{{ languageService.t('aboutMentor', { name: getMentorFirstName(match.mentorDisplayName) }) }}</h3>
-                <p class="mentor-bio">{{ getLocalizedText(match.mentorBio) }}</p>
-              </section>
-              <section class="professional-background-section">
-                <h3 class="mentor-section-label">{{ languageService.t('professionalBackground') }}</h3>
-                <p class="professional-background">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="1"/><path d="M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2M3 12h18M10 12v2h4v-2"/></svg>
-                  <span class="background-text">{{ getLocalizedText(match.mentorProfessionalBackground) }}</span>
-                </p>
-              </section>
+              <ng-container [ngTemplateOutlet]="mentorOverview" [ngTemplateOutletContext]="{ $implicit: match }" />
             </div>
           </div>
 
@@ -110,16 +145,10 @@
           </button>
 
           <div class="actions">
-            @if (!isFinalSelectionLocked(viewState.mentee)) {
-              <button class="select" type="button" [disabled]="isFinalSelectionInProgress || pendingMentorSelection" (click)="chooseMentor($event, match, viewState.mentee)"><span aria-hidden="true">♧</span>{{ isFinalSelectionInProgress ? languageService.t('selecting') : languageService.t('likeToConnect') }}</button>
-              <button class="pass" type="button" [class.is-selected]="isNotInterested(match)" [disabled]="isFeedbackActionInProgress(match) || isFinalSelectionInProgress || pendingMentorSelection" (click)="toggleNotInterested($event, match, viewState.mentee)">{{ languageService.t('notInterested') }}</button>
-            }
+            <button class="select" type="button" [disabled]="isFinalSelectionInProgress || pendingMentorSelection" (click)="chooseMentor($event, match, viewState.mentee)"><span aria-hidden="true">♧</span>{{ isFinalSelectionInProgress ? languageService.t('selecting') : languageService.t('likeToConnect') }}</button>
+            <button class="pass" type="button" [class.is-selected]="isNotInterested(match)" [disabled]="isFeedbackActionInProgress(match) || isFinalSelectionInProgress || pendingMentorSelection" (click)="toggleNotInterested($event, match, viewState.mentee)">{{ languageService.t('notInterested') }}</button>
           </div>
-          @if (isSelectedMentor(match, viewState.mentee)) {
-            <p class="mentor-selected-status" role="status"><span aria-hidden="true">✓</span>{{ languageService.t('mentorSelected') }}</p>
-          } @else if (!isFinalSelectionLocked(viewState.mentee)) {
-            <p class="choice-note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-3 8.4-7 10-4-1.6-7-5.6-7-10V6l7-3zM9 12l2 2 4-5"/></svg>{{ languageService.t('choiceNote') }}</p>
-          }
+          <p class="choice-note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-3 8.4-7 10-4-1.6-7-5.6-7-10V6l7-3zM9 12l2 2 4-5"/></svg>{{ languageService.t('choiceNote') }}</p>
         </article>
 
         <div class="pagination" [attr.aria-label]="languageService.t('matchNavigation')">
@@ -164,17 +193,27 @@
     </div>
   </div>
 
-  @if (pendingMentorSelection) {
-    <div class="auth-transition-overlay selection-confirmation-overlay" role="dialog" aria-modal="true" aria-labelledby="final-selection-confirmation">
-      <div>
-        <img class="auth-transition-logo" src="assets/ih2h-logo.png" alt="">
-        <strong id="final-selection-confirmation">{{ languageService.t('confirmMentorSelection') }}</strong>
-        <div class="selection-modal-actions">
-          <button class="matches-retry" type="button" [disabled]="isFinalSelectionInProgress" (click)="cancelMentorSelection()">{{ languageService.t('cancel') }}</button>
-          <button class="matches-retry selection-modal-confirm" type="button" [disabled]="isFinalSelectionInProgress" (click)="confirmMentorSelection()">{{ isFinalSelectionInProgress ? languageService.t('selecting') : languageService.t('confirm') }}</button>
-        </div>
+  @if (pendingMentorSelection; as mentor) {
+    <dialog appMentorModal class="mentor-dialog" aria-labelledby="final-selection-confirmation" aria-describedby="final-selection-description"
+      (cancel)="$event.preventDefault(); cancelMentorSelection()">
+      <h2 id="final-selection-confirmation">{{ languageService.t('confirmMentorHeading') }}</h2>
+      <p class="mentor-dialog-name"><bdi>{{ mentor.mentorDisplayName }}</bdi></p>
+      <p id="final-selection-description">{{ languageService.t('confirmMentorSelection') }}</p>
+      <div class="selection-modal-actions">
+        <button class="matches-retry" type="button" autofocus [disabled]="isFinalSelectionInProgress" (click)="cancelMentorSelection()">{{ languageService.t('cancel') }}</button>
+        <button class="matches-retry selection-modal-confirm" type="button" [disabled]="isFinalSelectionInProgress" (click)="confirmMentorSelection()">{{ isFinalSelectionInProgress ? languageService.t('selecting') : languageService.t('confirm') }}</button>
       </div>
-    </div>
+    </dialog>
+  }
+
+  @if (showSelectionSuccess) {
+    <dialog appMentorModal #successDialog class="mentor-dialog mentor-success-dialog" aria-labelledby="selection-success-title"
+      aria-describedby="selection-success-description" (cancel)="$event.preventDefault(); closeSelectionSuccess(successDialog)">
+      <span class="mentor-success-check" aria-hidden="true">✓</span>
+      <h2 id="selection-success-title">{{ languageService.t('selectionSaved') }}</h2>
+      <p id="selection-success-description">{{ languageService.t('selectionNextSteps') }}</p>
+      <button class="matches-retry selection-modal-confirm" type="button" autofocus (click)="closeSelectionSuccess(successDialog)">{{ languageService.t('viewMyMentor') }}</button>
+    </dialog>
   }
 
   @if (selectionMessage) {
@@ -187,3 +226,17 @@
     </div>
   }
 </main>
+
+<ng-template #mentorOverview let-mentor>
+  <section class="mentor-introduction">
+    <h3 class="mentor-section-label">{{ languageService.t('aboutMentor', { name: getMentorFirstName(mentor.mentorDisplayName) }) }}</h3>
+    <p class="mentor-bio">{{ getLocalizedText(mentor.mentorBio) }}</p>
+  </section>
+  <section class="professional-background-section">
+    <h3 class="mentor-section-label">{{ languageService.t('professionalBackground') }}</h3>
+    <p class="professional-background">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="1"/><path d="M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2M3 12h18M10 12v2h4v-2"/></svg>
+      <span class="background-text">{{ getLocalizedText(mentor.mentorProfessionalBackground) }}</span>
+    </p>
+  </section>
+</ng-template>

@@ -51,11 +51,6 @@ button { font: inherit; }
 .actions button:disabled { cursor: default; opacity: .55; }
 .choice-note { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 14px 0 0; color: #52627d; font-size: 13px; }
 .choice-note svg { width: 20px; height: 20px; fill: none; stroke: #536681; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; }
-.mentor-selected-status { display: flex; align-items: center; justify-content: center; gap: 9px; margin: 14px 0 0; color: #165b40; font-size: 14px; font-weight: 700; }
-.mentor-selected-status span { display: grid; width: 20px; height: 20px; place-items: center; border-radius: 50%; color: #277953; background: #eaf4ee; }
-.selection-confirmation { margin-block: 16px 10px; }
-.selection-confirmation h1 { margin: 0 0 8px; font-size: clamp(20px, 4vw, 28px); }
-.selection-confirmation h2 { margin: 0 0 8px; color: #165b40; font-size: 22px; }
 .pagination { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 10px; }
 .nav-arrow { display: grid; width: 50px; height: 50px; place-items: center; border: 0; border-radius: 50%; color: #0750ae; background: #fff; box-shadow: 0 4px 13px rgba(28, 44, 66, .13); font-size: 32px; line-height: 1; cursor: pointer; transition: transform .15s ease, box-shadow .15s ease; }
 .nav-arrow:last-child { justify-self: end; }

@@ -36,11 +36,11 @@ describe('MatchesComponent mentor selection', () => {
       rank,
       matchScore: 100 - rank,
       mentorDisplayName: `Mentor${rank} Example`,
-      mentorBio: '',
-      mentorProfessionalBackground: '',
-      mentorInterests: [],
-      reasons: [],
-      matchedAreas: [],
+      mentorBio: { en: `Mentor biography ${rank}`, he: `על המנטור ${rank}` },
+      mentorProfessionalBackground: `Professional background ${rank}`,
+      mentorInterests: ['Community work', 'Hiking'],
+      reasons: [`Shared experience ${rank}`],
+      matchedAreas: ['Career development', 'Data analysis'],
       decision: 'pending',
       generatedAt: null
     }));
@@ -121,25 +121,53 @@ describe('MatchesComponent mentor selection', () => {
     expect(dashboard.querySelector('.empty-state')).not.toBeNull();
   }));
 
-  it('keeps an existing lower-ranked selection visible and locked', fakeAsync(() => {
+  it('shows only the selected lower-ranked mentor and preserves full-profile access', fakeAsync(() => {
     mentee.next(savedProfile(5));
     availableMatches.next(matches.map(match => match.rank === 5 ? { ...match, decision: 'selected' } : match));
     render();
 
-    expect(dashboard.querySelector('.mentor-details h2')?.textContent?.trim()).toBe('Mentor5');
-    expect(dashboard.querySelector('.selection-confirmation h2')?.textContent?.trim()).toBe('Mentor5 Example');
-    expect(displayedMentors()).toEqual(['Mentor1', 'Mentor2', 'Mentor5']);
-    expect(dashboard.querySelector('.mentor-selected-status')).not.toBeNull();
-    expect(dashboard.querySelector('.actions .select')).toBeNull();
+    const mentor = dashboard.querySelector('.my-mentor')!;
+    expect(mentor.querySelector('h1')?.textContent?.trim()).toBe('My Mentor');
+    expect(mentor.querySelector('.my-mentor-header p')?.textContent?.trim()).toBe('Your selected mentor');
+    expect(mentor.querySelector('#selected-mentor-name')?.textContent?.trim()).toBe('Mentor5 Example');
+    expect(mentor.querySelector('.mentor-bio')?.textContent).toContain('Mentor biography 5');
+    expect(mentor.querySelector('.professional-background')?.textContent).toContain('Professional background 5');
+    expect(mentor.querySelector('.mentor-connections')?.textContent).toContain('Career development');
+    expect(mentor.querySelector('.my-mentor-next')?.textContent).toContain('will coordinate the introduction');
+    const fullProfile = mentor.querySelector<HTMLDetailsElement>('.my-mentor-profile')!;
+    expect(fullProfile.open).toBeFalse();
+    (fullProfile.querySelector('summary') as HTMLElement).click();
+    expect(fullProfile.open).toBeTrue();
+    expect(fullProfile.textContent).toContain('Hiking');
+    expect(fullProfile.textContent).toContain('Shared experience 5');
+    expect(mentor.textContent).not.toContain('Mentor1');
+    expect(dashboard.querySelector('.match-shell, .pagination, .mobile-floating-progress, .score, .mobile-status-chips, .actions')).toBeNull();
+    expect(dashboard.querySelector('.mentor-success-dialog')).toBeNull();
   }));
 
-  it('requires confirmation, guards a double-click, and keeps the controls locked until the profile arrives', fakeAsync(() => {
+  it('names the mentor in an opaque confirmation dialog and can cancel without submitting', fakeAsync(() => {
+    render();
+    openConfirmation();
+
+    const dialog = dashboard.querySelector<HTMLDialogElement>('dialog')!;
+    expect(dialog.open).toBeTrue();
+    expect(dialog.textContent).toContain('Mentor1 Example');
+    expect(dialog.textContent).toContain('This selection is final');
+    expect(getComputedStyle(dialog).backgroundColor).toBe('rgb(255, 255, 255)');
+    button('.selection-modal-actions button').click();
+    fixture.detectChanges();
+    expect(dashboard.querySelector('dialog')).toBeNull();
+    expect(service.selectMentor).not.toHaveBeenCalled();
+    expect(button('.actions .select').disabled).toBeFalse();
+  }));
+
+  it('guards a double-click and offers a one-time success dialog after the save', fakeAsync(() => {
     let complete!: () => void;
     service.selectMentor.and.returnValue(new Promise<void>(resolve => { complete = resolve; }));
     render();
     openConfirmation();
 
-    expect(dashboard.querySelector('[role=dialog]')?.textContent).toContain('This selection is final');
+    expect(dashboard.querySelector('.mentor-success-dialog')).toBeNull();
     expect(service.selectMentor).not.toHaveBeenCalled();
     const confirm = button('.selection-modal-confirm');
     confirm.click();
@@ -149,25 +177,43 @@ describe('MatchesComponent mentor selection', () => {
     expect(confirm.disabled).toBeTrue();
     expect(button('.selection-modal-actions button').disabled).toBeTrue();
     expect(button('.actions .select').disabled).toBeTrue();
+    expect(dashboard.querySelector('.mentor-success-dialog')).toBeNull();
 
     complete();
     tick();
     fixture.detectChanges();
-    expect(dashboard.querySelector('.selection-confirmation')).toBeNull();
+    expect(dashboard.querySelector('.my-mentor')).toBeNull();
     expect(dashboard.querySelector('.actions .select')).toBeNull();
+    const success = dashboard.querySelector<HTMLDialogElement>('.mentor-success-dialog')!;
+    expect(success.open).toBeTrue();
+    expect(success.textContent).toContain('Your mentor selection has been saved!');
+    expect(success.textContent).toContain('will coordinate the introduction and contact you');
+    expect(success.querySelector('.mentor-success-check')?.textContent).toBe('✓');
 
+    const language = TestBed.inject(LanguageService);
+    language.setLanguage('he');
+    fixture.detectChanges();
+    expect(success.textContent).toContain('בחירת המנטור שלך נקלטה בהצלחה!');
+    expect(success.querySelector('button')?.textContent).toContain('למנטור שלי');
+    language.setLanguage('en');
     mentee.next(savedProfile(1));
     fixture.detectChanges();
-    expect(dashboard.querySelector('.selection-confirmation')?.textContent).toContain('We’re here for you.');
+    expect(button('.mentor-success-dialog button').textContent?.trim()).toBe('View my mentor');
+    button('.mentor-success-dialog button').click();
+    fixture.detectChanges();
+    expect(dashboard.querySelector('.mentor-success-dialog')).toBeNull();
+    expect(document.activeElement).toBe(dashboard.querySelector('#my-mentor-title'));
+    expect(dashboard.querySelector('#selected-mentor-name')?.textContent).toContain('Mentor1 Example');
     expect(dashboard.querySelector('.actions .select')).toBeNull();
 
     mentee.next(profile);
     fixture.detectChanges();
-    expect(dashboard.querySelector('.selection-confirmation')).toBeNull();
+    expect(dashboard.querySelector('.my-mentor')).toBeNull();
+    expect(displayedMentors()).toEqual(['Mentor1', 'Mentor2', 'Mentor3']);
     expect(button('.actions .select').disabled).toBeFalse();
   }));
 
-  it('restores confirmation from the saved profile after recreating the page during submission', fakeAsync(() => {
+  it('opens My Mentor without a success dialog on reload and supports Hebrew RTL', fakeAsync(() => {
     let complete!: () => void;
     service.selectMentor.and.returnValue(new Promise<void>(resolve => { complete = resolve; }));
     render();
@@ -180,22 +226,36 @@ describe('MatchesComponent mentor selection', () => {
     tick();
     render();
 
-    expect(dashboard.querySelector('.selection-confirmation h1')?.textContent).toContain('Your mentor selection has been saved!');
-    expect(dashboard.querySelector('.selection-confirmation h2')?.textContent?.trim()).toBe('Mentor3 Example');
-    expect(dashboard.querySelector('.mentor-details h2')?.textContent?.trim()).toBe('Mentor3');
+    expect(dashboard.querySelector('#selected-mentor-name')?.textContent?.trim()).toBe('Mentor3 Example');
+    expect(dashboard.querySelector('.mentor-success-dialog')).toBeNull();
     expect(dashboard.querySelector('.actions .select')).toBeNull();
 
     TestBed.inject(LanguageService).setLanguage('he');
     fixture.detectChanges();
-    const confirmation = dashboard.querySelector('.selection-confirmation')!;
-    expect(confirmation.querySelector('h1')?.textContent).toContain('בחירת המנטור שלך נקלטה בהצלחה!');
-    for (const line of [
-      'הבחירה שלך נשמרה במערכת וזמינה לצוות תוכנית המנטורים.',
-      'הצוות יתאם את המשך התהליך וייצור איתך קשר בהמשך.',
-      'אין צורך לבצע פעולה נוספת כרגע.',
-      'אנחנו כאן בשבילך.'
-    ]) {
-      expect(confirmation.textContent).toContain(line);
+    const mentor = dashboard.querySelector('.my-mentor')!;
+    expect(document.documentElement.dir).toBe('rtl');
+    expect(mentor.querySelector('h1')?.textContent).toContain('המנטור שלי');
+    expect(mentor.textContent).toContain('המנטור שבחרת');
+    expect(mentor.textContent).toContain('על המנטור 3');
+    expect(mentor.textContent).toContain('צוות תוכנית המנטורים יתאם את ההיכרות וייצור איתך קשר עם הפרטים.');
+
+    const frame = document.createElement('iframe');
+    frame.style.width = '360px';
+    document.body.appendChild(frame);
+    try {
+      const narrow = frame.contentDocument!;
+      narrow.documentElement.dir = 'rtl';
+      narrow.body.style.margin = '0';
+      for (const style of document.head.querySelectorAll('style')) {
+        narrow.head.appendChild(narrow.importNode(style, true));
+      }
+      narrow.body.appendChild(narrow.importNode(dashboard, true));
+      const card = narrow.querySelector('.my-mentor-card')!;
+      expect(frame.contentWindow!.getComputedStyle(card).direction).toBe('rtl');
+      expect(card.getBoundingClientRect().width).toBeGreaterThan(0);
+      expect(narrow.documentElement.scrollWidth).toBeLessThanOrEqual(360);
+    } finally {
+      frame.remove();
     }
   }));
 
@@ -209,7 +269,8 @@ describe('MatchesComponent mentor selection', () => {
     fixture.detectChanges();
 
     expect(dashboard.querySelector('[role=alert]')?.textContent).toContain('Your final mentor selection has already been saved.');
-    expect(dashboard.querySelector('.selection-confirmation h2')?.textContent?.trim()).toBe('Mentor2 Example');
+    expect(dashboard.querySelector('#selected-mentor-name')?.textContent?.trim()).toBe('Mentor2 Example');
+    expect(dashboard.querySelector('.mentor-success-dialog')).toBeNull();
     expect(dashboard.querySelector('.actions .select')).toBeNull();
   }));
 
@@ -223,7 +284,32 @@ describe('MatchesComponent mentor selection', () => {
     fixture.detectChanges();
 
     expect(dashboard.querySelector('[role=alert]')?.textContent).toContain('This mentor is no longer available.');
+    expect(dashboard.querySelector('.mentor-success-dialog')).toBeNull();
     expect(service.getMyMatches).toHaveBeenCalledTimes(2);
     expect(displayedMentors()).toEqual(['Mentor2', 'Mentor3', 'Mentor4']);
+  }));
+
+  it('keeps other candidates hidden if the selected mentor profile cannot be loaded', fakeAsync(() => {
+    mentee.next(savedProfile(5));
+    availableMatches.next(matches.slice(0, 3));
+    render();
+
+    expect(dashboard.querySelector('.my-mentor')?.textContent).toContain('Your selection is saved.');
+    expect(dashboard.querySelector('.match-shell, .actions, .mentor-success-dialog')).toBeNull();
+  }));
+
+  it('closes an open success dialog when an admin clears the saved selection', fakeAsync(() => {
+    render();
+    openConfirmation();
+    button('.selection-modal-confirm').click();
+    mentee.next(savedProfile(1));
+    tick();
+    fixture.detectChanges();
+    expect(dashboard.querySelector('.mentor-success-dialog')).not.toBeNull();
+
+    mentee.next(profile);
+    fixture.detectChanges();
+    expect(dashboard.querySelector('.mentor-success-dialog, .my-mentor')).toBeNull();
+    expect(button('.actions .select').disabled).toBeFalse();
   }));
 });

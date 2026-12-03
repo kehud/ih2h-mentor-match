@@ -1,0 +1,109 @@
+.my-mentor {
+  max-width: 680px;
+  margin: clamp(18px, 5vw, 42px) auto 24px;
+}
+
+.my-mentor h1 {
+  margin: 0 0 16px;
+  font-size: clamp(24px, 5vw, 34px);
+}
+
+.my-mentor-card {
+  overflow: hidden;
+  border: 1px solid #dce2e8;
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 5px 16px rgba(40, 51, 73, .08);
+}
+
+.my-mentor-header, .my-mentor-body {
+  padding: clamp(18px, 4vw, 28px);
+}
+
+.my-mentor-header {
+  border-block-end: 1px solid #dbe8e0;
+  background: #edf5f0;
+}
+
+.my-mentor-header p {
+  margin: 0 0 6px;
+  color: #165b40;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.my-mentor-header h2 {
+  margin: 0;
+  font-size: clamp(28px, 6vw, 40px);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.my-mentor-body .mentor-introduction { margin: 0; }
+.mentor-connections, .my-mentor-profile { margin-block-start: 18px; }
+.my-mentor-profile {
+  border-block-start: 1px solid #dce2e8;
+}
+
+.my-mentor-profile summary {
+  padding-block: 12px 0;
+  color: #084ba8;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.my-mentor-profile[open] .profile-expand-label,
+.my-mentor-profile:not([open]) .profile-collapse-label { display: none; }
+
+.my-mentor-extra {
+  display: grid;
+  gap: 8px;
+  margin-block-start: 12px;
+}
+
+.my-mentor-extra ul { margin: 0; padding-inline-start: 20px; }
+.my-mentor-next {
+  margin-block-start: 14px;
+  padding: 16px 18px;
+  border: 1px solid #dce6f1;
+  border-radius: 14px;
+  background: #f0f5fa;
+}
+
+.my-mentor-next h2 { margin: 0 0 4px; font-size: 17px; }
+.my-mentor-next p, .mentor-dialog p { margin: 0; color: #374761; line-height: 1.6; }
+
+.mentor-dialog {
+  box-sizing: border-box;
+  width: min(calc(100% - 32px), 440px);
+  max-height: calc(100% - 32px);
+  padding: clamp(20px, 6vw, 32px);
+  border: 1px solid #dce2e8;
+  border-radius: 20px;
+  color: #102b52;
+  background: #fff;
+  box-shadow: 0 20px 60px rgba(16, 43, 82, .22);
+  text-align: start;
+}
+
+.mentor-dialog::backdrop { background: rgba(16, 35, 56, .58); }
+.mentor-dialog h2 { margin: 0 0 10px; font-size: clamp(22px, 5vw, 28px); line-height: 1.2; }
+.mentor-dialog .mentor-dialog-name { margin-block-end: 8px; color: #165b40; font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+.selection-modal-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-block-start: 20px; }
+.selection-modal-actions button { flex: 1 1 auto; margin: 0; }
+.mentor-dialog button { min-height: 44px; }
+.mentor-dialog button:disabled { cursor: default; opacity: .55; }
+.mentor-dialog .selection-modal-confirm { border-color: #176542; color: #fff; background: #176542; }
+.mentor-success-dialog { text-align: center; }
+.mentor-success-dialog button { width: 100%; margin-block-start: 20px; }
+.mentor-success-check {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 14px;
+  place-items: center;
+  border-radius: 50%;
+  color: #176542;
+  background: #e5f2e9;
+  font-size: 28px;
+}

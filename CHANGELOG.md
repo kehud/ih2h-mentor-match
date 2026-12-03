@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Password setup confirms the saved password in Hebrew and English before attempting automatic login navigation. A direct login link remains available when navigation fails and on expired or consumed links. Recovery emails now carry the current app's login URL back from Firebase's hosted reset page. See the [setup flow](src/app/pages/password-setup/password-setup.component.ts) and [handoff tests](src/app/pages/password-setup/password-setup.component.spec.ts).
 - Route guards wait for Firebase Auth to restore the session. Returning administrators go to the admin dashboard, and signed-out visitors to protected routes go to `/login`. The mentee dashboard also redirects if the session ends in another tab. See the [route guards](src/app/guards/auth.guard.ts) and [routing tests](src/app/guards/auth-routing.spec.ts).
 - The mentor confirmation dialog displays the mentor's first name in Hebrew and English. The success dialog keeps its name-free confirmation. See the [dashboard](src/app/pages/matches/matches.component.html).
 - The mentee dashboard shows a **My Mentor** view once a selection is saved. It keeps the chosen mentor's profile and introduction next steps visible on return. The confirmation dialog names the mentor, and a successful submission opens a one-time confirmation with a **View my mentor** button. Both dialogs and the view support Hebrew and English. Clearing the selection as an admin restores recommendations. See the [dashboard](src/app/pages/matches/matches.component.html).

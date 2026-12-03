@@ -9,7 +9,7 @@ import {
 import { LanguageService } from '../../services/language.service';
 import { passwordChecks, readPasswordAction } from './password-action';
 
-type State = 'checking' | 'password' | 'invalid' | 'unavailable' | 'request' | 'requested';
+type State = 'checking' | 'password' | 'complete' | 'invalid' | 'unavailable' | 'request' | 'requested';
 
 function authErrorCode(error: unknown): unknown {
   return (error as { code?: unknown } | null)?.code;
@@ -37,13 +37,14 @@ export class PasswordSetupComponent implements OnInit {
   readonly state = signal<State>('checking');
   readonly busy = signal(false);
   readonly issue = signal<'passwordSaveFailed' | 'passwordPolicyRejected' | 'recoveryRequestFailed' | null>(null);
+  readonly loginHandoffIssue = signal(false);
+  readonly loginHref = this.location.prepareExternalUrl('/login');
   email = '';
   password = '';
   confirm = '';
   visible = false;
 
   private action: ReturnType<typeof readPasswordAction> = null;
-  private completed = false;
 
   async ngOnInit(): Promise<void> {
     if (this.route.snapshot.data['requestPassword']) {
@@ -51,8 +52,13 @@ export class PasswordSetupComponent implements OnInit {
       return;
     }
     const url = this.document.defaultView?.location;
+    const historyState = this.location.getState() as { passwordSetupComplete?: boolean } | null;
+    if (!url?.search && !url?.hash && historyState?.passwordSetupComplete === true) {
+      this.state.set('complete');
+      return;
+    }
     this.action = readPasswordAction(url?.search ?? '', url?.hash.slice(1) ?? '', this.auth.app.options.apiKey ?? '');
-    this.location.replaceState('/password-setup');
+    this.location.replaceState('/password-setup', '', { ...historyState, passwordSetupComplete: false });
     if (this.action?.language === 'en' || this.action?.language === 'he') {
       this.languageService.setLanguage(this.action.language);
     }
@@ -83,33 +89,62 @@ export class PasswordSetupComponent implements OnInit {
   }
 
   async save(): Promise<void> {
-    const state = this.state();
-    if (this.busy() || !this.action) return;
-    if (state !== 'password' || !this.canContinue) return;
+    if (this.busy() || !this.action || this.state() !== 'password' || !this.canSave) return;
     this.busy.set(true);
     this.issue.set(null);
     try {
-      if (!this.completed) {
-        await confirmPasswordReset(this.auth, this.action.code, this.password);
-        this.completed = true;
-        this.password = '';
-        this.confirm = '';
-      }
-      await signOut(this.auth);
-      await this.router.navigateByUrl('/login', {
-        replaceUrl: true, state: { passwordSetupComplete: true }
-      });
+      await confirmPasswordReset(this.auth, this.action.code, this.password);
     } catch (error) {
       if (codeIsInvalid(error)) this.state.set('invalid');
       else this.issue.set(['auth/weak-password', 'auth/password-does-not-meet-requirements'].includes(String(authErrorCode(error)))
         ? 'passwordPolicyRejected' : 'passwordSaveFailed');
+      return;
     } finally {
       this.busy.set(false);
     }
+
+    this.action = null;
+    this.password = '';
+    this.confirm = '';
+    this.state.set('complete');
+    const completion = { passwordSetupComplete: true };
+    this.rememberCompletedSetup(completion);
+    if (await this.signOutForLogin()) {
+      const navigated = await this.router.navigateByUrl('/login', { replaceUrl: true, state: completion }).catch(() => false);
+      if (!navigated) {
+        // The router can restore its previous history state after a failed navigation.
+        this.rememberCompletedSetup(completion);
+      }
+    }
   }
 
-  get canContinue() {
-    return this.completed || this.canSave;
+  private rememberCompletedSetup(completion: { passwordSetupComplete: boolean }): void {
+    try {
+      // Keep the confirmation on this history entry without retaining the code.
+      this.location.replaceState('/password-setup', '', { ...(this.location.getState() as object), ...completion });
+    } catch {
+      // The success state and login link still work if history is unavailable.
+    }
+  }
+
+  private async signOutForLogin(): Promise<boolean> {
+    this.loginHandoffIssue.set(false);
+    try {
+      await signOut(this.auth);
+      return true;
+    } catch {
+      this.loginHandoffIssue.set(true);
+      return false;
+    }
+  }
+
+  async followLoginLink(event: MouseEvent): Promise<void> {
+    // Use normal browser navigation unless an active session needs signing out.
+    if (!this.auth.currentUser || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (await this.signOutForLogin()) {
+      this.document.defaultView?.location.assign(this.loginHref);
+    }
   }
 
   async sendRecovery(): Promise<void> {
@@ -119,7 +154,10 @@ export class PasswordSetupComponent implements OnInit {
     this.issue.set(null);
     try {
       this.auth.languageCode = this.languageService.language();
-      await sendPasswordResetEmail(this.auth, email);
+      await sendPasswordResetEmail(this.auth, email, {
+        url: new URL(this.loginHref, this.document.location.origin).href,
+        handleCodeInApp: false
+      });
       this.state.set('requested');
     } catch (error) {
       if (authErrorCode(error) === 'auth/user-not-found') this.state.set('requested');

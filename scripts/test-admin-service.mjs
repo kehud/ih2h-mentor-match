@@ -7,7 +7,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import ts from 'typescript';
 import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, getDoc, writeBatch } from 'firebase/firestore';
+import { Timestamp, doc, getDoc, writeBatch } from 'firebase/firestore';
 
 let environment, admin, injector, service, temporaryDirectory, AdminService;
 const candidate = { id: 'match-a', mentorKey: 'mentor-a', rank: 1 };
@@ -68,6 +68,30 @@ test('dashboard hides historical unassigned mentors without deleting records', a
   const dashboard = await service.getDashboard();
   assert.deepEqual(dashboard.mentorRows.map(row => [row.id, row.activeMatchCount]), [['mentor-a', 2]]);
   assert.equal((await getDoc(doc(admin, 'adminMentors/old-mentor'))).exists(), true);
+});
+
+test('groups current matches by known mentee cohort and keeps assignment global', async () => {
+  await seed({
+    'mentees/mentee-a': { email: 'a@example.test', cohort: ' Pilot ' },
+    'matches/orphan': { menteeId: 'missing-profile', mentorKey: 'mentor-a' },
+    'mentorAssignments/mentor-a': { menteeUid: 'mentee-b' }
+  });
+  const { mentorRows: [mentor] } = await service.getDashboard();
+  assert.deepEqual(mentor.activeMatchCountsByCohort, new Map([['Pilot', 1], [null, 1]]));
+  assert.equal(mentor.activeMatchCount, 3);
+  assert.equal(mentor.assignmentStatus, 'assigned');
+});
+
+test('projects Connected evidence only for the current assignment instance', async () => {
+  const assignedAt = Timestamp.fromMillis(1000);
+  const record = {
+    menteeUid: 'mentee-a', assignedAt, portalMenteeUid: 'mentee-a',
+    portalAssignmentAt: assignedAt, firstPortalAccessAt: Timestamp.fromMillis(2000)
+  };
+  await seed({ 'mentorAssignments/mentor-a': record });
+  assert.equal((await service.getDashboard()).mentorRows[0].connectedMenteeUid, 'mentee-a');
+  await seed({ 'mentorAssignments/mentor-a': { ...record, assignedAt: Timestamp.fromMillis(3000) } });
+  assert.equal((await service.getDashboard()).mentorRows[0].connectedMenteeUid, undefined);
 });
 
 test('keeps assigned mentors that no longer have matches, including missing mentor details', async () => {

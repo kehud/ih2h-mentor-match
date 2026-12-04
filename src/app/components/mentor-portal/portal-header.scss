@@ -1,0 +1,21 @@
+:host { display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; height: 64px; padding: 0 25px 0 23px; border-radius: 14px; background: rgba(255, 255, 255, .91); box-shadow: 0 6px 16px rgba(29, 38, 60, .11); }
+.brand { display: flex; align-items: center; gap: 12px; color: #102c54; text-decoration: none; }
+.brand-mark { width: 63px; height: 63px; flex: 0 0 auto; object-fit: contain; }
+.brand strong { display: block; font-size: 26px; letter-spacing: -1.3px; line-height: 28px; }
+.brand small { display: block; color: #56627b; font-size: 14px; line-height: 18px; }
+.brand .mobile-brand-name, .brand .mobile-brand-subtitle { display: none; }
+.logout-button { display: inline-flex; align-items: center; gap: 10px; border: 0; background: transparent; color: #08499e; font-weight: 700; font-size: 14px; cursor: pointer; }
+.logout-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; }
+button { font: inherit; }
+
+@media (max-width: 720px) {
+  :host { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 2; height: 50px; padding: 0 14px; border: 1px solid rgba(220, 226, 234, .82); background: rgba(255, 255, 255, .98); box-shadow: 0 2px 8px rgba(29, 38, 60, .1); }
+  .brand { gap: 8px; }
+  .brand-mark { width: 41px; height: 41px; }
+  .brand strong { font-size: 19px; line-height: 21px; }
+  .brand small { font-size: 10px; line-height: 12px; }
+  .brand .desktop-brand-name, .brand .desktop-brand-subtitle { display: none; }
+  .brand .mobile-brand-name, .brand .mobile-brand-subtitle { display: block; }
+  .logout-button { gap: 6px; font-size: 12px; }
+  .logout-button svg { width: 16px; height: 16px; }
+}

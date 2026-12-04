@@ -7,15 +7,32 @@ import {
   AdminMentee,
   AdminMenteeRow,
   AdminMentorRow,
-  AdminTopMatch
+  AdminRelationshipRow,
+  AdminTopMatch,
+  RELATIONSHIP_STATUSES
 } from '../../models/admin.model';
+import { getRelationshipStatus, type RelationshipStatus } from '../../models/relationship-status.model';
 import type { LegacyLocalizedField, Match } from '../../models/match.model';
 import { AuthService } from '../../services/auth.service';
-import { AdminService } from '../../services/admin.service';
+import { AdminService, normalizeAdminCohort } from '../../services/admin.service';
 import { LanguageService } from '../../services/language.service';
+
+type RecordDetails =
+  | { kind: 'mentee'; row: AdminMenteeRow }
+  | { kind: 'mentor'; row: AdminMentorRow }
+  | { kind: 'relationship'; row: AdminRelationshipRow }
+  | { kind: 'recommendation'; row: AdminTopMatch };
 
 type MenteeSortKey = 'name' | 'status' | 'lastLoginAt' | 'selectedAt' | 'selectedRank' | 'createdAt';
 type SortDirection = 'asc' | 'desc';
+type MenteeFilter = 'all' | 'waiting' | 'selected' | 'neverLoggedIn';
+
+const ADMIN_VIEWS = [
+  { id: 'mentees', label: 'Mentees' },
+  { id: 'mentors', label: 'Mentors' },
+  { id: 'relationships', label: 'Relationships' }
+] as const;
+type AdminView = typeof ADMIN_VIEWS[number]['id'];
 
 @Component({
   selector: 'app-admin',
@@ -30,13 +47,24 @@ export class AdminComponent implements OnInit {
   private readonly router = inject(Router);
   readonly languageService = inject(LanguageService);
 
+  invitationConfirmation: AdminRelationshipRow | null = null;
+  invitationError = '';
+  canApprove = false;
+  approving = false;
+  invitationNotice = '';
+
   dashboard: AdminDashboard | null = null;
-  activeView: 'mentees' | 'mentors' = 'mentees';
+  readonly views = ADMIN_VIEWS;
+  readonly relationshipStatuses = RELATIONSHIP_STATUSES;
+  readonly relationshipStatusKeys = Object.keys(RELATIONSHIP_STATUSES) as RelationshipStatus[];
+  activeView: AdminView = 'mentees';
   searchTerm = '';
   cohortFilter: string | null | undefined;
-  selectedFilter: 'all' | 'waiting' | 'selected' = 'all';
+  selectedFilter: MenteeFilter = 'all';
   mentorSearchTerm = '';
   mentorFilter: 'all' | 'available' | 'assigned' = 'all';
+  relationshipSearchTerm = '';
+  relationshipFilter: 'all' | RelationshipStatus = 'all';
   menteeSortKey: MenteeSortKey = 'name';
   menteeSortDirection: SortDirection = 'asc';
   copiedMentorEmail: string | null = null;
@@ -45,9 +73,12 @@ export class AdminComponent implements OnInit {
   isLoading = true;
   loadFailed = false;
   expandedTop5MenteeId: string | null = null;
+  details: RecordDetails | null = null;
+  private readonly shortDate = new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit', month: '2-digit', year: 'numeric'
+  });
+  showAdditionalMatches = false;
   selectedTop5Match: AdminTopMatch | null = null;
-  openingTop5MenteeId: string | null = null;
-  closingTop5MenteeId: string | null = null;
   updatingTop5MatchId: string | null = null;
   top5StatusError: string | null = null;
   removingTop5MatchId: string | null = null;
@@ -56,12 +87,13 @@ export class AdminComponent implements OnInit {
   private readonly loadingTop5MenteeIds = new Set<string>();
   private readonly top5LoadErrors = new Set<string>();
   private top5CacheVersion = 0;
-  private readonly top5AnimationDurationMs = 480;
-  private top5OpenTimer: ReturnType<typeof setTimeout> | null = null;
-  private top5CloseTimer: ReturnType<typeof setTimeout> | null = null;
 
   ngOnInit(): void {
     void this.refresh();
+    const uid = this.authService.uid;
+    if (uid && this.adminService.isLocalOperatorUI()) void this.adminService.canApproveInvitations(uid)
+      .then(allowed => { this.canApprove = allowed && this.authService.uid === uid; })
+      .catch(() => { this.canApprove = false; });
   }
 
   getMenteeName(mentee: AdminMentee): string {
@@ -75,7 +107,7 @@ export class AdminComponent implements OnInit {
       return '—';
     }
 
-    return date.toLocaleString();
+    return this.shortDate.format(date) + ' ' + date.toLocaleTimeString('en-GB');
   }
 
   formatLastLogin(value: unknown): string {
@@ -83,7 +115,26 @@ export class AdminComponent implements OnInit {
   }
 
   getCohort(row: AdminMenteeRow): string | null {
-    return typeof row.cohort === 'string' ? row.cohort.trim() || null : null;
+    return normalizeAdminCohort(row.cohort);
+  }
+
+  onTabKeydown(event: KeyboardEvent): void {
+    const tab = event.currentTarget as HTMLButtonElement;
+    const next = getComputedStyle(tab).direction === 'rtl' ? -1 : 1;
+    const current = this.views.findIndex(view => view.id === this.activeView);
+    const last = this.views.length - 1;
+    const indices: Record<string, number | undefined> = {
+      ArrowLeft: (current - next + this.views.length) % this.views.length,
+      ArrowRight: (current + next + this.views.length) % this.views.length,
+      Home: 0,
+      End: last
+    };
+    const index = Object.hasOwn(indices, event.key) ? indices[event.key] : undefined;
+
+    if (index === undefined) return;
+    event.preventDefault();
+    this.activeView = this.views[index].id;
+    tab.parentElement?.querySelector<HTMLButtonElement>(`#admin-tab-${this.activeView}`)?.focus();
   }
 
   get cohortStats() {
@@ -104,8 +155,31 @@ export class AdminComponent implements OnInit {
     );
   }
 
-  formatCreatedAt(value: unknown): string {
-    return this.getDate(value)?.toLocaleDateString(this.languageService.language()) ?? '—';
+  formatDate(value: unknown): string {
+    const date = this.getDate(value);
+    return date ? this.shortDate.format(date) : '—';
+  }
+
+  get cohortMenteeRows(): AdminMenteeRow[] {
+    const rows = this.dashboard?.rows ?? [];
+    return this.cohortFilter === undefined
+      ? rows
+      : rows.filter(row => this.getCohort(row) === this.cohortFilter);
+  }
+
+  get menteeCounters() {
+    const rows = this.cohortMenteeRows;
+    const selected = rows.filter(row => row.selectionStatus === 'selected').length;
+    return {
+      all: rows.length,
+      selected,
+      waiting: rows.length - selected,
+      neverLoggedIn: rows.filter(row => this.hasNeverLoggedIn(row)).length
+    };
+  }
+
+  private hasNeverLoggedIn(row: AdminMenteeRow): boolean {
+    return !this.getDate(row.lastLoginAt) && !this.getDate(row.firstLoginAt);
   }
 
   get filteredRows(): AdminMenteeRow[] {
@@ -115,10 +189,11 @@ export class AdminComponent implements OnInit {
 
     const searchTerm = this.searchTerm.trim().toLocaleLowerCase();
 
-    const rows = this.dashboard.rows.filter(row => {
-      const matchesCohort = this.cohortFilter === undefined || this.getCohort(row) === this.cohortFilter;
+    const rows = this.cohortMenteeRows.filter(row => {
       const matchesFilter = this.selectedFilter === 'all'
-        || row.selectionStatus === this.selectedFilter;
+        || (this.selectedFilter === 'neverLoggedIn'
+          ? this.hasNeverLoggedIn(row)
+          : row.selectionStatus === this.selectedFilter);
       const searchableText = [
         this.getMenteeName(row),
         row.email,
@@ -130,14 +205,35 @@ export class AdminComponent implements OnInit {
         .join(' ')
         .toLocaleLowerCase();
 
-      return matchesCohort && matchesFilter && (!searchTerm || searchableText.includes(searchTerm));
+      return matchesFilter && (!searchTerm || searchableText.includes(searchTerm));
     });
 
     return rows.sort((left, right) => this.compareMenteeRows(left, right));
   }
 
-  setFilter(filter: 'all' | 'waiting' | 'selected'): void {
+  setFilter(filter: MenteeFilter): void {
     this.selectedFilter = filter;
+  }
+
+  get cohortMentorRows(): AdminMentorRow[] {
+    const mentors = this.dashboard?.mentorRows ?? [];
+    const cohort = this.cohortFilter;
+    if (cohort === undefined) return mentors;
+
+    const linkedMentors = new Set<string>();
+    for (const mentee of this.cohortMenteeRows) {
+      mentee.assignedMentorKeys.forEach(key => linkedMentors.add(key));
+      if (mentee.selectedMentorKey) linkedMentors.add(mentee.selectedMentorKey);
+    }
+    return mentors.filter(mentor =>
+      (mentor.activeMatchCountsByCohort.get(cohort) ?? 0) > 0 || linkedMentors.has(mentor.id)
+    );
+  }
+
+  get mentorCounters() {
+    const rows = this.cohortMentorRows;
+    const assigned = rows.filter(row => row.assignmentStatus === 'assigned').length;
+    return { all: rows.length, assigned, available: rows.length - assigned };
   }
 
   get filteredMentorRows(): AdminMentorRow[] {
@@ -147,7 +243,7 @@ export class AdminComponent implements OnInit {
 
     const searchTerm = this.mentorSearchTerm.trim().toLocaleLowerCase();
 
-    return this.dashboard.mentorRows.filter(mentor => {
+    return this.cohortMentorRows.filter(mentor => {
       const matchesFilter = this.mentorFilter === 'all'
         || mentor.assignmentStatus === this.mentorFilter;
       const searchableText = [
@@ -168,6 +264,88 @@ export class AdminComponent implements OnInit {
     this.mentorFilter = filter;
   }
 
+  get cohortRelationships(): AdminRelationshipRow[] {
+    const relationships: AdminRelationshipRow[] = [];
+    const mentors = new Map(this.dashboard?.mentorRows.map(mentor => [mentor.id, mentor]));
+    for (const mentee of this.cohortMenteeRows) {
+      const key = mentee.selectedMentorKey;
+      // The saved profile is the source of truth for current and legacy selections.
+      if (typeof key === 'string' && key.trim()) {
+        const mentor = mentors.get(key);
+        const invitation = mentor?.assignedMenteeUid === mentee.id ? mentor : undefined;
+        relationships.push({
+          mentee, mentorKey: key, invitationId: invitation?.invitationId,
+          invitationState: invitation?.invitationState, invitedAt: invitation?.invitedAt,
+          firstInvitedAt: invitation?.firstInvitedAt,
+          invitationApprovedAt: invitation?.invitationApprovedAt, invitationUpdatedAt: invitation?.invitationUpdatedAt,
+          status: getRelationshipStatus(invitation, mentor?.connectedMenteeUid === mentee.id)
+        });
+      }
+    }
+    return relationships;
+  }
+
+  needsInvitationFollowUp(row: AdminRelationshipRow): boolean {
+    const firstSent = this.getDate(row.firstInvitedAt) ?? this.getDate(row.invitedAt);
+    return row.status !== 'connected' && !!firstSent && Date.now() - firstSent.getTime() >= 7 * 24 * 60 * 60 * 1000;
+  }
+
+  canQueueInvitation(row: AdminRelationshipRow): boolean {
+    return this.canApprove && row.status !== 'connected' && !!row.mentee.mentorEmail && row.mentee.assignedMentorKeys.includes(row.mentorKey)
+      && (row.status === 'selected' || (row.invitationState === 'sent' && !!row.invitationId));
+  }
+
+  openInvitationConfirmation(row: AdminRelationshipRow): void {
+    this.invitationError = '';
+    this.invitationConfirmation = row;
+  }
+
+  async confirmInvitation(dialog: HTMLDialogElement): Promise<void> {
+    const uid = this.authService.uid;
+    const row = this.invitationConfirmation;
+    if (!uid || !row || !this.canQueueInvitation(row) || this.approving || this.isLoading
+        || this.updatingTop5MatchId || this.removingTop5MatchId) return;
+    const mentor = this.dashboard?.mentorRows.find(item => item.id === row.mentorKey);
+    if (!mentor || mentor.connectedMenteeUid === row.mentee.id) return;
+    this.approving = true;
+    this.invitationError = '';
+    this.invitationNotice = '';
+    try {
+      const resendOf = row.invitationState === 'sent' ? row.invitationId : undefined;
+      const id = await this.adminService.queueInvitation(uid, row.mentee, mentor, resendOf);
+      mentor.invitationId = id;
+      mentor.invitationState = 'approved';
+      this.invitationNotice = (resendOf ? 'Resend queued' : 'Invitation queued') + ' for local delivery. Invitation ID: ' + id;
+      dialog.close();
+    } catch {
+      this.invitationError = 'Could not queue the invitation. Check operator permission, the mentee name and assignment, and refresh before retrying.';
+    } finally {
+      this.approving = false;
+    }
+  }
+
+  get relationshipCounters(): Record<'all' | RelationshipStatus, number> {
+    const counts = { all: 0, selected: 0, pendingInvitation: 0, invited: 0, connected: 0 };
+    for (const { status } of this.cohortRelationships) {
+      counts.all++;
+      counts[status]++;
+    }
+    return counts;
+  }
+
+  get filteredRelationships(): AdminRelationshipRow[] {
+    const search = this.relationshipSearchTerm.trim().toLocaleLowerCase();
+    return this.cohortRelationships
+      .filter(({ mentee, status }) =>
+        (this.relationshipFilter === 'all' || this.relationshipFilter === status)
+        && (!search || [this.getMenteeName(mentee), mentee.email, mentee.mentorName, mentee.mentorEmail]
+          .some(value => value?.toLocaleLowerCase().includes(search)))
+      )
+      .sort((left, right) =>
+        this.getTimestampMillis(right.mentee.selectedAt) - this.getTimestampMillis(left.mentee.selectedAt)
+      );
+  }
+
   toggleMenteeSort(sortKey: MenteeSortKey): void {
     if (this.menteeSortKey === sortKey) {
       this.menteeSortDirection = this.menteeSortDirection === 'asc' ? 'desc' : 'asc';
@@ -178,12 +356,15 @@ export class AdminComponent implements OnInit {
     this.menteeSortDirection = 'asc';
   }
 
-  sortIndicator(sortKey: MenteeSortKey): string {
-    if (this.menteeSortKey !== sortKey) {
-      return '↕';
-    }
+  menteeSort(key: MenteeSortKey): 'ascending' | 'descending' | null {
+    return this.menteeSortKey === key
+      ? this.menteeSortDirection === 'asc' ? 'ascending' : 'descending'
+      : null;
+  }
 
-    return this.menteeSortDirection === 'asc' ? '↑' : '↓';
+  sortIndicator(key: MenteeSortKey): string {
+    const sort = this.menteeSort(key);
+    return sort === 'ascending' ? '↑' : sort === 'descending' ? '↓' : '↕';
   }
 
   async copyMentorEmail(email: string | null): Promise<void> {
@@ -281,7 +462,7 @@ export class AdminComponent implements OnInit {
   }
 
   formatLastUpdated(): string {
-    return this.lastUpdated ? this.lastUpdated.toLocaleString() : 'Not loaded yet';
+    return this.lastUpdated ? this.formatDate(this.lastUpdated) : 'Not loaded yet';
   }
 
   getTopMatchStatus(match: AdminTopMatch): 'available' | 'notInterested' | 'selected' | 'unavailable' {
@@ -388,6 +569,13 @@ export class AdminComponent implements OnInit {
       const mentor = this.dashboard?.mentorRows.find(row => row.id === match.mentorKey);
       if (mentor) {
         mentor.activeMatchCount = Math.max(0, mentor.activeMatchCount - 1);
+        const mentee = this.dashboard?.rows.find(row => row.id === menteeUid);
+        if (mentee) {
+          const cohort = this.getCohort(mentee);
+          const count = mentor.activeMatchCountsByCohort.get(cohort) ?? 0;
+          if (count > 1) mentor.activeMatchCountsByCohort.set(cohort, count - 1);
+          else mentor.activeMatchCountsByCohort.delete(cohort);
+        }
         if (
           mentor.activeMatchCount === 0
           && mentor.assignmentStatus !== 'assigned'
@@ -411,56 +599,21 @@ export class AdminComponent implements OnInit {
     }
   }
 
-  async toggleTop5(menteeUid: string): Promise<void> {
-    if (this.expandedTop5MenteeId === menteeUid) {
-      this.closeTop5();
-      return;
-    }
-
-    if (this.expandedTop5MenteeId) {
-      this.closeTop5(() => void this.openTop5(menteeUid));
-      return;
-    }
-
-    await this.openTop5(menteeUid);
+  get top5MenteeName(): string {
+    const mentee = this.dashboard?.rows.find(row => row.id === this.expandedTop5MenteeId);
+    return mentee ? this.getMenteeName(mentee) : '';
   }
 
-  private async openTop5(menteeUid: string): Promise<void> {
-    this.closingTop5MenteeId = null;
-    this.openingTop5MenteeId = menteeUid;
+  async openTop5(menteeUid: string): Promise<void> {
     this.expandedTop5MenteeId = menteeUid;
-    this.top5OpenTimer = setTimeout(() => {
-      if (this.openingTop5MenteeId === menteeUid) {
-        this.openingTop5MenteeId = null;
-      }
-      this.top5OpenTimer = null;
-    });
+    this.showAdditionalMatches = false;
+    this.top5StatusError = null;
     await this.loadTop5(menteeUid);
   }
 
-  private closeTop5(afterClose?: () => void): void {
-    const menteeUid = this.expandedTop5MenteeId;
-
-    if (!menteeUid) {
-      afterClose?.();
-      return;
-    }
-
-    if (this.top5CloseTimer) {
-      clearTimeout(this.top5CloseTimer);
-    }
-
-    this.closingTop5MenteeId = menteeUid;
-    this.top5CloseTimer = setTimeout(() => {
-      if (this.closingTop5MenteeId !== menteeUid) {
-        return;
-      }
-
-      this.expandedTop5MenteeId = null;
-      this.closingTop5MenteeId = null;
-      this.top5CloseTimer = null;
-      afterClose?.();
-    }, this.top5AnimationDurationMs);
+  closeTop5(): void {
+    this.expandedTop5MenteeId = null;
+    this.closeMatchReason();
   }
 
   getTop5Matches(menteeUid: string): AdminTopMatch[] | undefined {
@@ -524,18 +677,6 @@ export class AdminComponent implements OnInit {
   }
 
   private clearTop5Cache(): void {
-    if (this.top5OpenTimer) {
-      clearTimeout(this.top5OpenTimer);
-      this.top5OpenTimer = null;
-    }
-
-    if (this.top5CloseTimer) {
-      clearTimeout(this.top5CloseTimer);
-      this.top5CloseTimer = null;
-    }
-
-    this.openingTop5MenteeId = null;
-    this.closingTop5MenteeId = null;
     this.top5CacheVersion += 1;
     this.topMatchesByMenteeId.clear();
     this.topMatchDetailsById.clear();
@@ -587,6 +728,13 @@ export class AdminComponent implements OnInit {
       }
 
       if (mentor) {
+        mentor.invitationId = undefined;
+        mentor.invitationState = undefined;
+        mentor.invitationApprovedAt = undefined;
+        mentor.invitationUpdatedAt = undefined;
+        mentor.firstInvitedAt = undefined;
+        mentor.invitedAt = undefined;
+        mentor.connectedMenteeUid = undefined;
         mentor.assignmentStatus = isAssigned ? 'assigned' : 'available';
         mentor.assignedMenteeUid = isAssigned ? menteeUid : null;
         mentor.assignedMenteeName = isAssigned && mentee ? this.getMenteeName(mentee) : null;

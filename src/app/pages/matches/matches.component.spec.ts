@@ -4,6 +4,7 @@ import { BehaviorSubject, combineLatest, map } from 'rxjs';
 
 import { Match } from '../../models/match.model';
 import { Mentee } from '../../models/mentee.model';
+import type { RelationshipStatus } from '../../models/relationship-status.model';
 import { AuthService } from '../../services/auth.service';
 import { LanguageService } from '../../services/language.service';
 import { MatchesService, MenteeAlreadySelectedError, MentorUnavailableError } from '../../services/matches.service';
@@ -15,6 +16,7 @@ describe('MatchesComponent mentor selection', () => {
   let availableMatches: BehaviorSubject<Match[]>;
   let mentee: BehaviorSubject<Mentee | null>;
   let signedIn: BehaviorSubject<boolean>;
+  let relationshipStatus: BehaviorSubject<RelationshipStatus>;
   let matches: Match[];
   let dashboard: HTMLElement;
   let service: jasmine.SpyObj<MatchesService>;
@@ -48,6 +50,7 @@ describe('MatchesComponent mentor selection', () => {
     availableMatches = new BehaviorSubject(matches);
     mentee = new BehaviorSubject<Mentee | null>(profile);
     signedIn = new BehaviorSubject(true);
+    relationshipStatus = new BehaviorSubject<RelationshipStatus>('selected');
     service = jasmine.createSpyObj<MatchesService>('MatchesService', ['getMyMatches', 'selectMentor']);
     service.getMyMatches.and.returnValue(availableMatches);
     service.selectMentor.and.resolveTo();
@@ -64,8 +67,8 @@ describe('MatchesComponent mentor selection', () => {
         {
           provide: MenteeService,
           useValue: {
-            getMenteeSession: () => combineLatest([signedIn, mentee]).pipe(
-              map(([signedIn, mentee]) => ({ signedIn, mentee }))
+            getMenteeSession: () => combineLatest([signedIn, mentee, relationshipStatus]).pipe(
+              map(([signedIn, mentee, relationshipStatus]) => ({ signedIn, mentee, relationshipStatus }))
             )
           }
         }
@@ -155,7 +158,7 @@ describe('MatchesComponent mentor selection', () => {
     expect(mentor.querySelector('.mentor-bio')?.textContent).toContain('Mentor biography 5');
     expect(mentor.querySelector('.professional-background')?.textContent).toContain('Professional background 5');
     expect(mentor.querySelector('.mentor-connections')?.textContent).toContain('Career development');
-    expect(mentor.querySelector('.my-mentor-next')?.textContent).toContain('will coordinate the introduction');
+    expect(mentor.querySelector('.my-mentor-next h2')?.textContent).toBe('Your journey begins');
     const fullProfile = mentor.querySelector<HTMLDetailsElement>('.my-mentor-profile')!;
     expect(fullProfile.open).toBeFalse();
     (fullProfile.querySelector('summary') as HTMLElement).click();
@@ -165,6 +168,29 @@ describe('MatchesComponent mentor selection', () => {
     expect(mentor.textContent).not.toContain('Mentor1');
     expect(dashboard.querySelector('.match-shell, .pagination, .mobile-floating-progress, .score, .mobile-status-chips, .actions')).toBeNull();
     expect(dashboard.querySelector('.mentor-success-dialog')).toBeNull();
+  }));
+
+  it('updates My Mentor next steps for each relationship status in English and Hebrew', fakeAsync(() => {
+    mentee.next(savedProfile(1));
+    render();
+    const panel = dashboard.querySelector('.my-mentor-next')!;
+    const language = TestBed.inject(LanguageService);
+    for (const [status, enHeading, enMessage, heHeading, heMessage] of [
+      ['selected', 'Your journey begins', 'taking care of the next steps', 'המסע שלך מתחיל', 'דואג לצעדים הבאים'],
+      ['pendingInvitation', 'Your journey begins', 'taking care of the next steps', 'המסע שלך מתחיל', 'דואג לצעדים הבאים'],
+      ['invited', 'One step closer', "We've reached out to your mentor", 'עוד צעד לקראת ההיכרות', 'פנינו למנטור שלך'],
+      ['connected', 'A new connection awaits', 'at your own pace', 'חיבור חדש בפתח', 'בקצב שמתאים לכם']
+    ] as const) {
+      relationshipStatus.next(status);
+      language.setLanguage('en');
+      fixture.detectChanges();
+      expect(panel.querySelector('h2')?.textContent).toBe(enHeading);
+      expect(panel.querySelector('p')?.textContent).toContain(enMessage);
+      language.setLanguage('he');
+      fixture.detectChanges();
+      expect(panel.querySelector('h2')?.textContent).toBe(heHeading);
+      expect(panel.querySelector('p')?.textContent).toContain(heMessage);
+    }
   }));
 
   it('names the mentor in an opaque confirmation dialog and can cancel without submitting', fakeAsync(() => {
@@ -267,7 +293,7 @@ describe('MatchesComponent mentor selection', () => {
     expect(mentor.querySelector('h1')?.textContent).toContain('המנטור שלי');
     expect(mentor.textContent).toContain('המנטור שבחרת');
     expect(mentor.textContent).toContain('על המנטור 3');
-    expect(mentor.textContent).toContain('צוות תוכנית המנטורים יתאם את ההיכרות וייצור איתך קשר עם הפרטים.');
+    expect(mentor.querySelector('.my-mentor-next h2')?.textContent).toBe('המסע שלך מתחיל');
 
     const frame = document.createElement('iframe');
     frame.style.width = '360px';

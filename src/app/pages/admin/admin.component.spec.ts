@@ -4,7 +4,7 @@ import { AdminComponent } from './admin.component';
 import { AdminService } from '../../services/admin.service';
 import { AuthService } from '../../services/auth.service';
 import { LanguageService } from '../../services/language.service';
-import { AdminDashboard, AdminTopMatch } from '../../models/admin.model';
+import { AdminTopMatch } from '../../models/admin.model';
 
 describe('AdminComponent match removal', () => {
   let component: AdminComponent;
@@ -18,8 +18,19 @@ describe('AdminComponent match removal', () => {
       matchScore: 90, decision: 'pending', isSelected: false, isUnavailable: false
     };
     service.getDashboard.and.resolveTo({
-      rows: [{ id: 'mentee-a' }], mentorRows: [{ id: 'mentor-a', assignmentStatus: 'available', activeMatchCount: 1 }]
-    } as AdminDashboard);
+      totalMentees: 1, selectedCount: 0, waitingCount: 1, assignedMentorsCount: 0,
+      selectionPercentage: 0, neverLoggedInCount: 1, recentSelections: [],
+      rows: [{
+        id: 'mentee-a', email: 'mentee@example.test', firstName: 'Mentee', lastName: 'A',
+        status: 'active', assignedMentorKeys: [], selectionStatus: 'waiting',
+        mentorName: null, mentorEmail: null
+      }],
+      mentorRows: [{
+        id: 'mentor-a', assignmentStatus: 'available', activeMatchCount: 1,
+        activeMatchCountsByCohort: new Map([[null, 1]]),
+        assignedMenteeUid: null, assignedMenteeName: null, assignedMenteeEmail: null
+      }]
+    });
     service.getTopMatches.and.resolveTo({
       topMatches: [match, { ...match, id: 'match-b', mentorKey: 'mentor-b' }],
       matchDetailsById: new Map([['match-a', { reasons: ['Reason'], matchedAreas: [] }]])
@@ -33,7 +44,7 @@ describe('AdminComponent match removal', () => {
     ] });
     component = TestBed.runInInjectionContext(() => new AdminComponent());
     await component.refresh();
-    await component.toggleTop5('mentee-a');
+    await component.openTop5('mentee-a');
     spyOn(window, 'confirm').and.returnValue(true);
   });
 
@@ -83,9 +94,16 @@ describe('AdminComponent match removal', () => {
   });
 
   it('keeps a mentor who still appears in another mentee match', async () => {
-    component.dashboard!.mentorRows[0].activeMatchCount = 2;
+    const mentor = component.dashboard!.mentorRows[0];
+    mentor.activeMatchCount = 2;
+    mentor.activeMatchCountsByCohort.set('Pilot', 1);
+    component.cohortFilter = null;
+    expect(component.filteredMentorRows.map(row => row.id)).toEqual(['mentor-a']);
     await component.removeMatch('mentee-a', match);
-    expect(component.dashboard!.mentorRows[0].activeMatchCount).toBe(1);
+    expect(mentor.activeMatchCount).toBe(1);
+    expect(component.filteredMentorRows).toEqual([]);
+    component.cohortFilter = 'Pilot';
+    expect(component.filteredMentorRows.map(row => row.id)).toEqual(['mentor-a']);
   });
 
   it('keeps the match on failure and reports the error', async () => {

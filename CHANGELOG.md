@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- My Mentor’s next steps reflect the current assignment’s invitation and portal access in English and Hebrew. Mentees use their existing assignment access. See the [dashboard case](src/app/pages/matches/matches.component.spec.ts).
+
+- My Mentor and My Mentee share the selected-profile layout, connection tags, and expandable details. My Mentee uses the existing saved language preference. Each page still loads its own role-specific data. See the [selected-profile layout](src/app/components/mentor-portal/selected-profile-layout.ts) and [My Mentee layout case](src/app/pages/my-mentee/my-mentee.component.spec.ts).
+
+- Password setup and reset show bilingual confirmation and a three-second login handoff. My Mentee and My Mentor share the branded header and profile card. Connected relationships retain Details and block resends at approval and delivery. Updated [handoff cases](src/app/pages/password-setup/password-setup.component.spec.ts), [portal layout cases](src/app/pages/my-mentee/my-mentee.component.spec.ts), and [delivery cases](scripts/mentor-invitations.test.mjs).
+
+- Invitation confirmation reuses the approved profile for the current assignment or automatically shares the mentee’s account name. Relationships shows the last successful send and flags mentors still unconnected after seven days. Explicit resends create a new job and fresh setup link. Added [rules cases](scripts/test-mentor-portal.rules.mjs) for name-only projection and duplicate prevention and a [worker resend case](scripts/mentor-invitations.test.mjs).
+
+- My Mentee shows approved background, goals, interests, hobbies, match context, and optional Email and WhatsApp actions. Authorized local operators can publish reviewed fields or publish and queue the invitation together. Added [assignment and allowlist cases](scripts/test-mentor-portal.rules.mjs) and [invitation privacy coverage](scripts/mentor-invitations.test.mjs).
+
+- Mentor invitations use the welcome email layout, with English copy and a highlighted card that shows only the approved mentee display name. A local HTML preview uses sample names and a placeholder password link. See the [shared email template](scripts/email/program-template.mjs) and [invitation cases](scripts/mentor-invitations.test.mjs).
+
+- Mentor Portal Phase 3 adds operator approval in localhost Relationships and a local provisioning and Gmail delivery command. Invitation state and timestamps are scoped to the assignment. Added [authorization and duplicate approval cases](scripts/test-mentor-portal.rules.mjs) and [worker retry and conflict cases](scripts/mentor-invitations.test.mjs).
+
+- All three admin tabs use compact tables. Staff can review selection progress in Mentees and assignment and invitation lifecycle status in Relationships. Dates use DD/MM/YYYY. Details dialogs hold contact information and full timestamps. See the [admin view](src/app/pages/admin/admin.component.html) and [admin browser cases](src/app/pages/admin/admin-cohorts.spec.ts).
+
+- Restored the sortable Mentees table, selected-mentor details, and timestamps. View Top 3 opens an in-page dialog with existing match actions and expandable additional matches. Updated [admin browser cases](src/app/pages/admin/admin-cohorts.spec.ts) for modal behavior and narrow Hebrew table scrolling.
+
+- Mentor Portal Phase 2 adds mentor sign-in routing, a bilingual My Mentee page, assignment-scoped approved shared profiles, and server-recorded portal access for Connected status. Added [role routing cases](src/app/guards/auth-routing.spec.ts) and [Firestore rules cases](scripts/test-mentor-portal.rules.mjs) for binding, revocation, and access timestamps. Phase 2 validation commands were not run.
+
+- Mentor Portal Phase 1 adds Mentees, Mentors, and Relationships tabs with shared cohort filtering, clickable counters, and expandable records. Relationships uses saved selections for Selected. The dashboard reuses its existing Firestore snapshot and retains match management and Excel exports. See the [admin dashboard](src/app/pages/admin/admin.component.html) and [admin service](src/app/services/admin.service.ts).
+- Browser regressions cover shared filters, keyboard tab navigation, verified relationship counts, workbook output, and narrow Hebrew layout. Firestore emulator tests cover mentor cohort membership and global availability as well as existing selection, assignment, and removal workflows. See the [admin browser tests](src/app/pages/admin/admin-cohorts.spec.ts) and [service tests](scripts/test-admin-service.mjs).
 - Password setup confirms the saved password in Hebrew and English before attempting automatic login navigation. A direct login link remains available when navigation fails and on expired or consumed links. Recovery emails now carry the current app's login URL back from Firebase's hosted reset page. See the [setup flow](src/app/pages/password-setup/password-setup.component.ts) and [handoff tests](src/app/pages/password-setup/password-setup.component.spec.ts).
 - Route guards wait for Firebase Auth to restore the session. Returning administrators go to the admin dashboard, and signed-out visitors to protected routes go to `/login`. The mentee dashboard also redirects if the session ends in another tab. See the [route guards](src/app/guards/auth.guard.ts) and [routing tests](src/app/guards/auth-routing.spec.ts).
 - The mentor confirmation dialog displays the mentor's first name in Hebrew and English. The success dialog keeps its name-free confirmation. See the [dashboard](src/app/pages/matches/matches.component.html).

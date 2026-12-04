@@ -1,0 +1,69 @@
+<main class="matches-page">
+  <header class="topbar" appPortalHeader home="/my-mentee" [loggingOut]="loggingOut()" (signOutRequested)="logout()"></header>
+  @let hebrew = language.language() === 'he';
+  @let mentee = profile();
+  <section class="my-mentor" appSelectedProfileLayout titleId="my-mentee-title"
+    [title]="language.t('myMentee')" [hasProfile]="!!mentee" [announceFallback]="true">
+    @if (mentee) {
+      <article appPortalProfile headingId="selected-mentee-name" [name]="mentee.displayName"
+        [label]="language.t('yourMentee')" [showBody]="hasProfileDetails(mentee)"
+        [connections]="connectionTags(mentee.sharedInterests)" [hasDetails]="hasExtraDetails(mentee)">
+        @if ((hebrew ? mentee.summaryHe || mentee.summaryEn : mentee.summaryEn || mentee.summaryHe); as overview) {
+          <p class="mentor-bio portal-summary" dir="auto">{{ overview }}</p>
+        }
+        @if (mentee.personalBackground; as background) {
+          <section class="professional-background-section">
+            <h3 class="mentor-section-label">{{ hebrew ? 'רקע אישי' : 'Personal background' }}</h3>
+            <p class="mentor-bio portal-summary" dir="auto">{{ background }}</p>
+          </section>
+        }
+        @if (mentee.professionalBackground; as background) {
+          <section class="professional-background-section">
+            <h3 class="mentor-section-label">{{ language.t('professionalBackground') }}</h3>
+            <p class="mentor-bio portal-summary" dir="auto">{{ background }}</p>
+          </section>
+        }
+        @if (mentee.email || mentee.phone) {
+          <section class="professional-background-section">
+            <h3 class="mentor-section-label">{{ hebrew ? 'יצירת קשר' : 'Contact' }}</h3>
+            <div class="shared-contact">
+              @if (mentee.email; as email) {
+                <div><bdi>{{ email }}</bdi> <a [href]="mailLink(email)">{{ hebrew ? 'שליחת דוא״ל' : 'Email' }}</a></div>
+              }
+              @if (mentee.phone; as phone) {
+                <div><bdi>{{ phone }}</bdi> <a [href]="'https://wa.me/' + phone.slice(1)" target="_blank" rel="noopener noreferrer">WhatsApp</a></div>
+              }
+            </div>
+          </section>
+        }
+        <ng-container ngProjectAs="[portalProfileDetails]">
+          @for (section of extraSections; track section.key) {
+            @if (mentee[section.key]; as content) {
+              <section>
+                <h3 class="mentor-section-label">{{ hebrew ? section.he : section.en }}</h3>
+                <p class="mentor-bio portal-summary" dir="auto">{{ content }}</p>
+              </section>
+            }
+          }
+        </ng-container>
+      </article>
+    }
+    <ng-container ngProjectAs="[portalFallback]">
+      <p class="mentor-bio">
+        @switch (state()) {
+          @case ('loading') { {{ hebrew ? 'טוען את פרטי המנטי…' : 'Loading mentee details…' }} }
+          @case ('error') { {{ hebrew ? 'לא ניתן לגשת לפורטל. יש לפנות לצוות התוכנית.' : 'Portal access is unavailable. Contact the program team.' }} }
+          @default { {{ hebrew ? 'אין כרגע פרופיל מאושר לשיתוף.' : 'There is no approved profile to share yet.' }} }
+        }
+      </p>
+      @if (state() !== 'loading') {
+        <button class="matches-retry" type="button" (click)="reload()">{{ language.t('tryAgain') }}</button>
+      }
+    </ng-container>
+    <ng-container ngProjectAs="[portalAfter]">
+      @if (accessError()) {
+        <p role="status">{{ hebrew ? 'לא ניתן היה לתעד את הכניסה לפורטל.' : 'Your portal access could not be recorded.' }}</p>
+      }
+    </ng-container>
+  </section>
+</main>

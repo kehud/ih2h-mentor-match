@@ -29,6 +29,11 @@ service cloud.firestore {
              && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
+    function isMenteeSession() {
+      let user = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return user == null || user.data.get('role', null) != 'mentor';
+    }
+
     // The final mentor choice is one atomic operation. Every participating
     // document must point to the same owned match, mentor, and mentee.
     function hasFinalSelection(menteeId, mentorKey, matchId) {
@@ -82,27 +87,193 @@ service cloud.firestore {
                  && request.resource.data[field] == request.time);
     }
 
+    function isBoundMentor(mentorKey) {
+      let user = get(/databases/$(database)/documents/users/$(request.auth.uid));
+      return sessionAllowed()
+             && user.data.role == 'mentor'
+             && user.data.mentorKey == mentorKey
+             && get(/databases/$(database)/documents/mentorBindings/$(mentorKey)).data.uid == request.auth.uid;
+    }
+
+    function allowedSharedText(profile, field) {
+      let value = profile.get(field, '');
+      return value is string && value.size() <= 2000;
+    }
+
+    function approvedSharedProfile(profile, assignment) {
+      return assignment.assignedAt is timestamp
+             && profile.keys().hasOnly(['menteeUid', 'assignedAt', 'approvedAt', 'displayName',
+                  'summaryEn', 'summaryHe', 'personalBackground', 'professionalBackground', 'goals',
+                  'interests', 'hobbies', 'matchReasons', 'sharedInterests', 'email', 'phone'])
+             && profile.menteeUid == assignment.menteeUid
+             && profile.assignedAt == assignment.assignedAt
+             && profile.displayName is string && profile.displayName.size() <= 200
+             && profile.displayName.matches('.*[^[:space:]].*')
+             && (!('approvedAt' in profile) || profile.approvedAt is timestamp)
+             && allowedSharedText(profile, 'summaryEn')
+             && allowedSharedText(profile, 'summaryHe')
+             && allowedSharedText(profile, 'personalBackground')
+             && allowedSharedText(profile, 'professionalBackground')
+             && allowedSharedText(profile, 'goals')
+             && allowedSharedText(profile, 'interests')
+             && allowedSharedText(profile, 'hobbies')
+             && allowedSharedText(profile, 'matchReasons')
+             && allowedSharedText(profile, 'sharedInterests')
+             && (!('email' in profile) || (profile.email is string && profile.email.size() <= 254
+                 && profile.email.matches('[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}')))
+             && (!('phone' in profile) || (profile.phone is string
+                 && profile.phone.matches('[+][1-9][0-9]{7,14}')));
+    }
+
+    function accountDisplayName(mentee) {
+      let first = mentee.get('firstName', '');
+      let last = mentee.get('lastName', '');
+      return first == '' ? last : (last == '' ? first : first + ' ' + last);
+    }
+
+    function createInvitationProfile(mentorKey) {
+      let assignmentPath = /databases/$(database)/documents/mentorAssignments/$(mentorKey);
+      let assignment = getAfter(assignmentPath).data;
+      let mentee = get(/databases/$(database)/documents/mentees/$(assignment.menteeUid)).data;
+      let profile = request.resource.data;
+      return invitationOperator() && approvedSharedProfile(profile, assignment)
+             && profile.keys().hasOnly(['displayName', 'menteeUid', 'assignedAt', 'approvedAt'])
+             && profile.displayName == accountDisplayName(mentee)
+             && !profile.displayName.matches('.*@.*')
+             && profile.approvedAt == request.time
+             && (resource == null || resource.data.get('assignedAt', null) != assignment.assignedAt
+                 || resource.data.get('menteeUid', null) != assignment.menteeUid)
+             && assignment.invitationId != get(assignmentPath).data.get('invitationId', null)
+             && assignment.invitationApprovedAt == request.time;
+    }
+
+    function samePortalAssignment(assignment) {
+      return assignment.get('portalAssignmentAt', null) == assignment.assignedAt
+             && assignment.get('portalMenteeUid', null) == assignment.menteeUid;
+    }
+
+    function recordsPortalAccess(mentorKey) {
+      let profile = get(/databases/$(database)/documents/mentorSharedProfiles/$(mentorKey));
+      return isBoundMentor(mentorKey)
+             && approvedSharedProfile(profile.data, resource.data)
+             && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['portalAssignmentAt', 'portalMenteeUid', 'firstPortalAccessAt', 'lastPortalAccessAt'])
+             && samePortalAssignment(request.resource.data)
+             && request.resource.data.lastPortalAccessAt == request.time
+             && request.resource.data.firstPortalAccessAt ==
+                  (samePortalAssignment(resource.data) ? resource.data.firstPortalAccessAt : request.time);
+    }
+
+    function invitationOperator() {
+      return isAdmin()
+             && get(/databases/$(database)/documents/users/$(request.auth.uid))
+                  .data.get('canApproveInvitations', false) == true;
+    }
+
+    match /mentorInvitations/{id} {
+      allow get: if invitationOperator();
+      allow create: if invitationOperator() && validApproval(id, request.resource.data);
+    }
+
+    function sameSentInvitation(invitation, id) {
+      let previous = get(/databases/$(database)/documents/mentorInvitations/$(id)).data;
+      return previous.state == 'sent'
+             && previous.mentorKey == invitation.mentorKey
+             && previous.menteeUid == invitation.menteeUid
+             && previous.assignedAt == invitation.assignedAt
+             && previous.recipient == invitation.recipient;
+    }
+
+    function validInvitationStart(invitation, assignment) {
+      return 'resendOf' in invitation
+             ? invitation.resendOf is string
+               && assignment.get('invitationId', null) == invitation.resendOf
+               && assignment.get('invitationState', '') == 'sent'
+               && assignment.get('invitedAt', null) is timestamp
+               && sameSentInvitation(invitation, invitation.resendOf)
+             : !('invitationId' in assignment);
+    }
+
+    function validApproval(id, invitation) {
+      let key = invitation.mentorKey;
+      let uid = invitation.menteeUid;
+      let assignment = get(/databases/$(database)/documents/mentorAssignments/$(key)).data;
+      let after = getAfter(/databases/$(database)/documents/mentorAssignments/$(key)).data;
+      return invitation.keys().hasOnly(['mentorKey','menteeUid','assignedAt','recipient','approvedBy','approvedAt','state','resendOf'])
+             && id.matches('[a-zA-Z0-9]{20}')
+             && invitation.state == 'approved'
+             && invitation.approvedBy == request.auth.uid && invitation.approvedAt == request.time
+             && assignment.menteeUid == uid && assignment.assignedAt == invitation.assignedAt
+             && !samePortalAssignment(assignment)
+             && validInvitationStart(invitation, assignment)
+             && after.invitationId == id && after.invitationState == 'approved'
+             && get(/databases/$(database)/documents/mentees/$(uid)).data.selectedMentorKey == key
+             && approvedSharedProfile(getAfter(/databases/$(database)/documents/mentorSharedProfiles/$(key)).data, assignment)
+             && invitation.recipient is string && invitation.recipient.size() <= 254
+             && invitation.recipient.matches('[^@\\s]+@[^@\\s]+[.][^@\\s]+')
+             && invitation.recipient == get(/databases/$(database)/documents/adminMentors/$(key)).data.mentorEmail;
+    }
+
+    function attachesApproval(key) {
+      let id = request.resource.data.invitationId;
+      let job = /databases/$(database)/documents/mentorInvitations/$(id);
+      return invitationOperator() && id != resource.data.get('invitationId', null)
+             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['invitationId','invitationState','invitationApprovedAt'])
+             && request.resource.data.invitationState == 'approved'
+             && request.resource.data.invitationApprovedAt == request.time
+             && !exists(job) && getAfter(job).data.mentorKey == key;
+    }
+
+    match /mentorBindings/{mentorKey} {
+      allow read, write: if false;
+    }
+
+    match /mentorSharedProfiles/{mentorKey} {
+      allow get: if (sessionAllowed()
+                    && isBoundMentor(mentorKey)
+                    && (resource == null || approvedSharedProfile(
+                         resource.data,
+                         get(/databases/$(database)/documents/mentorAssignments/$(mentorKey)).data
+                       )))
+                 || invitationOperator();
+      allow create, update: if createInvitationProfile(mentorKey);
+      allow list, delete: if false;
+    }
+
     // Users can read their own record; admins can list role records for the
-    // dashboard's mentee exclusion and last-login display.
+    // dashboard's mentee exclusion and last-login display. Role and invitation
+    // permissions are managed by trusted operators, outside client writes.
     match /users/{userId} {
       allow get: if sessionAllowed() && request.auth.uid == userId;
       allow list: if isAdmin()
                   && (resource.data.role == 'admin' || resource.data.role == 'mentee');
 
-      allow update: if sessionAllowed()
+      allow update: if (sessionAllowed()
                     && request.auth.uid == userId
                     && request.resource.data.diff(resource.data)
                          .affectedKeys()
                          .hasOnly(['lastLoginAt', 'firstLoginAt'])
                     && preservesFirstEvent('firstLoginAt')
-                    && request.resource.data.lastLoginAt == request.time;
+                    && request.resource.data.lastLoginAt == request.time)
+                    || (sessionAllowed()
+                        && request.auth.uid == userId
+                        && resource.data.role == 'mentor'
+                        && resource.data.mentorKey is string
+                        && isBoundMentor(resource.data.mentorKey)
+                        && request.resource.data.diff(resource.data).affectedKeys()
+                             .hasOnly(['firstPortalAccessAt', 'lastPortalAccessAt'])
+                        && preservesFirstEvent('firstPortalAccessAt')
+                        && request.resource.data.firstPortalAccessAt is timestamp
+                        && request.resource.data.lastPortalAccessAt == request.time
+                        && getAfter(/databases/$(database)/documents/mentorAssignments/$(resource.data.mentorKey))
+                             .data.lastPortalAccessAt == request.time);
       allow create, delete: if false;
     }
 
     // Mentee can read only his own profile
     match /mentees/{menteeId} {
       allow read: if isAdmin()
-                  || (sessionAllowed() && request.auth.uid == menteeId);
+                  || (sessionAllowed() && isMenteeSession() && request.auth.uid == menteeId);
 
       allow update: if (
                       isAdmin()
@@ -129,6 +300,7 @@ service cloud.firestore {
                       )
                     )
                     || (sessionAllowed()
+                    && isMenteeSession()
                     && request.auth.uid == menteeId
                     && (
                       (
@@ -166,6 +338,7 @@ service cloud.firestore {
     match /matches/{matchId} {
       allow read: if isAdmin()
                   || (sessionAllowed()
+                      && isMenteeSession()
                       && resource.data.menteeId == request.auth.uid);
 
       // A pending/pass toggle must increment the per-mentee feedback count in
@@ -197,7 +370,8 @@ service cloud.firestore {
                       )
                     )
                     || (sessionAllowed()
-                    && resource.data.menteeId == request.auth.uid
+                    && isMenteeSession()
+                      && resource.data.menteeId == request.auth.uid
                     && request.resource.data.diff(resource.data)
                          .affectedKeys()
                          .hasOnly(['decision'])
@@ -259,7 +433,9 @@ service cloud.firestore {
       // An assignment owned by another mentee is deliberately unreadable; the UI
       // treats that denied lookup as an unavailable mentor.
       allow get: if isAdmin()
+                 || (sessionAllowed() && isBoundMentor(mentorKey))
                  || (sessionAllowed()
+                     && isMenteeSession()
                      && (!exists(/databases/$(database)/documents/mentorAssignments/$(mentorKey))
                          || resource.data.menteeUid == request.auth.uid));
       allow list: if isAdmin();
@@ -267,7 +443,7 @@ service cloud.firestore {
                     && request.resource.data.keys()
                          .hasOnly(['menteeUid', 'assignedAt'])
                     && (
-                      (request.resource.data.menteeUid == request.auth.uid
+                      (isMenteeSession() && request.resource.data.menteeUid == request.auth.uid
                        && getAfter(/databases/$(database)/documents/mentees/$(request.auth.uid)).data.selectedMatchId is string
                        && hasFinalSelection(
                             request.auth.uid,
@@ -292,7 +468,7 @@ service cloud.firestore {
                          mentorKey,
                          get(/databases/$(database)/documents/mentees/$(resource.data.menteeUid)).data.selectedMatchId
                        );
-      allow update: if false;
+      allow update: if (sessionAllowed() && recordsPortalAccess(mentorKey)) || attachesApproval(mentorKey);
     }
 
     // Admin-only mentor details. The Admin SDK bypasses these rules.

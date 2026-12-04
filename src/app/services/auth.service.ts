@@ -7,7 +7,7 @@ import {
 } from '@angular/fire/auth';
 import { Firestore, doc, getDoc } from '@angular/fire/firestore';
 
-type KnownRole = 'admin' | 'mentee';
+import type { AppRole } from '../models/app-user.model';
 
 @Injectable({
   providedIn: 'root'
@@ -15,7 +15,7 @@ type KnownRole = 'admin' | 'mentee';
 export class AuthService {
   private readonly auth = inject(Auth);
   private readonly firestore = inject(Firestore);
-  private knownRole: { uid: string; role: KnownRole } | null = null;
+  private knownRole: { uid: string; role: AppRole } | null = null;
 
   async getRestoredUser(): Promise<User | null> {
     await this.auth.authStateReady();
@@ -37,11 +37,11 @@ export class AuthService {
     this.knownRole = null;
   }
 
-  rememberRole(uid: string, role: KnownRole): void {
+  rememberRole(uid: string, role: AppRole): void {
     this.knownRole = { uid, role };
   }
 
-  async getRole(uid: string): Promise<KnownRole | null> {
+  async getRole(uid: string): Promise<AppRole | null> {
     if (this.knownRole?.uid === uid) {
       return this.knownRole.role;
     }
@@ -49,7 +49,7 @@ export class AuthService {
     try {
       const profile = await getDoc(doc(this.firestore, 'users', uid));
       const role = profile.get('role');
-      return role === 'admin' || role === 'mentee' ? role : null;
+      return role === 'admin' || role === 'mentee' || role === 'mentor' ? role : null;
     } catch {
       return null;
     }

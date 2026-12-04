@@ -100,6 +100,31 @@ describe('Password setup handoff', () => {
     component.password = component.confirm = 'temporary-password-123';
   }
 
+  async function saveThroughRedirect(component: PasswordSetupComponent, redirectText: string): Promise<void> {
+    const handoff = spyOn(component as unknown as {
+      completeLoginHandoff(state: { passwordSetupComplete: boolean }): Promise<void>;
+    }, 'completeLoginHandoff').and.callThrough();
+    jasmine.clock().install();
+    try {
+      await component.save();
+      fixture.detectChanges();
+      expect(component.state()).toBe('complete');
+      expect(fixture.nativeElement.querySelector('.setup-spinner')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('[role="status"]').textContent).toContain(redirectText);
+      expect(fixture.nativeElement.querySelector('.setup-login-link').getAttribute('href')).toBe(loginHref);
+      jasmine.clock().tick(2999);
+      expect(handoff).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      jasmine.clock().tick(1);
+      expect(handoff).toHaveBeenCalledTimes(1);
+      await handoff.calls.mostRecent().returnValue;
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('.setup-spinner')).toBeNull();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  }
+
   it('keeps a saved password confirmed when the router rejects and on refresh of the same entry', async () => {
     navigate.and.callFake(async () => {
       historyState = { navigationId: 1 };
@@ -107,7 +132,7 @@ describe('Password setup handoff', () => {
     });
     const component = await render();
     enterValidPassword(component);
-    await component.save();
+    await saveThroughRedirect(component, 'Taking you to login…');
     fixture.detectChanges();
 
     expect(navigate).toHaveBeenCalledOnceWith('/login', {
@@ -131,7 +156,7 @@ describe('Password setup handoff', () => {
     spyOn(auth, 'signOut').and.rejectWith(new Error('Session storage unavailable'));
     const component = await render();
     enterValidPassword(component);
-    await component.save();
+    await saveThroughRedirect(component, 'Taking you to login…');
     fixture.detectChanges();
 
     expect(component.state()).toBe('complete');
@@ -170,7 +195,7 @@ describe('Password setup handoff', () => {
     const component = await render();
     TestBed.inject(LanguageService).setLanguage('he');
     enterValidPassword(component);
-    await component.save();
+    await saveThroughRedirect(component, 'מעבר למסך ההתחברות…');
     fixture.detectChanges();
 
     const frame = document.createElement('iframe');

@@ -16,11 +16,7 @@
   @if (dashboard; as dashboard) {
     <section class="admin-content" aria-labelledby="admin-title">
       <div class="intro-row">
-        <div class="intro">
-          <p class="eyebrow">Mentor program</p>
-          <h1 id="admin-title">Admin overview</h1>
-          <p>Current mentor selections and mentee status.</p>
-        </div>
+        <h1 id="admin-title">Admin overview</h1>
         <div class="refresh-control">
           <span>Last updated: {{ formatLastUpdated() }}</span>
           <button class="refresh-button" type="button" [disabled]="isLoading || !!updatingTop5MatchId || !!removingTop5MatchId" (click)="refresh()">
@@ -29,330 +25,288 @@
         </div>
       </div>
 
-      <section class="summary-grid" aria-label="Program summary">
-        <article class="summary-card">
-          <span>Total mentees</span>
-          <strong>{{ dashboard.totalMentees }}</strong>
-        </article>
-        <article class="summary-card selected">
-          <span>Selected</span>
-          <strong>{{ dashboard.selectedCount }}</strong>
-        </article>
-        <article class="summary-card waiting">
-          <span>Waiting</span>
-          <strong>{{ dashboard.waitingCount }}</strong>
-        </article>
-        <article class="summary-card">
-          <span>Assigned mentors</span>
-          <strong>{{ dashboard.assignedMentorsCount }}</strong>
-        </article>
-        <article class="summary-card progress-card">
-          <span>Selection progress</span>
-          <strong>{{ dashboard.selectedCount }} / {{ dashboard.totalMentees }}</strong>
-          <small>{{ dashboard.selectionPercentage }}% selected</small>
-        </article>
-        <article class="summary-card never-login-card">
-          <span>Never logged in</span>
-          <strong>{{ dashboard.neverLoggedInCount }}</strong>
-        </article>
+      <div class="dashboard-toolbar">
+        <div class="view-tabs" role="tablist" aria-label="Admin dashboard">
+          @for (view of views; track view.id) {
+            <button type="button" role="tab" [id]="'admin-tab-' + view.id"
+              [attr.aria-controls]="'admin-panel-' + view.id" [attr.aria-selected]="activeView === view.id"
+              [attr.tabindex]="activeView === view.id ? 0 : -1" [class.is-active]="activeView === view.id"
+              (click)="activeView = view.id" (keydown)="onTabKeydown($event)">{{ view.label }}</button>
+          }
+        </div>
+        @let cohorts = cohortStats;
+        <label class="search-field cohort-field" for="mentee-cohort">
+          <span>{{ languageService.t('adminCohort') }}</span>
+          <select id="mentee-cohort" [(ngModel)]="cohortFilter">
+            <option [ngValue]="undefined">{{ languageService.t('adminAllCohorts') }}</option>
+            @for (stats of cohorts; track stats.cohort) {
+              @if (stats.cohort !== null) {
+                <option [ngValue]="stats.cohort">{{ stats.cohort }}</option>
+              }
+            }
+            <option [ngValue]="null">{{ languageService.t('adminUnspecifiedCohort') }}</option>
+          </select>
+        </label>
+      </div>
+
+      @if (loadFailed) {
+        <p class="refresh-error" role="alert">Refresh failed. Showing the last loaded dashboard.</p>
+      }
+
+      <section id="admin-panel-mentees" role="tabpanel" aria-labelledby="admin-tab-mentees" [hidden]="activeView !== 'mentees'">
+        @if (activeView === 'mentees') {
+          @let counts = menteeCounters;
+          <div class="summary-grid" role="group" aria-label="Filter mentees">
+            <button class="summary-card" type="button" [attr.aria-pressed]="selectedFilter === 'all'" (click)="setFilter('all')">
+              <span>Total mentees</span><strong>{{ counts.all }}</strong>
+            </button>
+            <button class="summary-card selected" type="button" [attr.aria-pressed]="selectedFilter === 'selected'" (click)="setFilter('selected')">
+              <span>Selected</span><strong>{{ counts.selected }}</strong>
+              <small>{{ counts.all ? (counts.selected / counts.all * 100).toFixed(0) : 0 }}% selected</small>
+            </button>
+            <button class="summary-card waiting" type="button" [attr.aria-pressed]="selectedFilter === 'waiting'" (click)="setFilter('waiting')">
+              <span>Waiting</span><strong>{{ counts.waiting }}</strong>
+            </button>
+            <button class="summary-card" type="button" [attr.aria-pressed]="selectedFilter === 'neverLoggedIn'" (click)="setFilter('neverLoggedIn')">
+              <span>Never logged in</span><strong>{{ counts.neverLoggedIn }}</strong>
+            </button>
+          </div>
+
+          <section class="table-card" aria-labelledby="mentees-title">
+            @let rows = filteredRows;
+            <div class="table-heading">
+              <h2 id="mentees-title">Mentees</h2>
+              <span role="status">{{ rows.length }} of {{ counts.all }} shown</span>
+            </div>
+            @if (cohorts.length) {
+              <details class="cohort-overview">
+                <summary>{{ languageService.t('adminCohortStats') }}</summary>
+                <div class="table-scroll">
+                  <table class="cohort-table">
+                    <caption hidden>{{ languageService.t('adminCohortStats') }}</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">{{ languageService.t('adminCohort') }}</th>
+                        <th scope="col">{{ languageService.t('adminTotalMentees') }}</th>
+                        <th scope="col">{{ languageService.t('adminLoggedIn') }}</th>
+                        <th scope="col">{{ languageService.t('adminSelected') }}</th>
+                        <th scope="col">{{ languageService.t('adminAssigned') }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (stats of cohorts; track stats.cohort) {
+                        <tr>
+                          <th scope="row"><bdi>{{ stats.cohort ?? languageService.t('adminUnspecifiedCohort') }}</bdi></th>
+                          <td>{{ stats.total }}</td>
+                          <td>{{ stats.loggedIn }}</td>
+                          <td>{{ stats.selected }}</td>
+                          <td>{{ stats.assigned }}</td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            }
+
+            <div class="table-controls mentee-controls">
+              <label class="search-field" for="mentee-search">
+                <span>Search</span>
+                <input id="mentee-search" type="search" [(ngModel)]="searchTerm" placeholder="Mentee, email, or mentor" autocomplete="off">
+              </label>
+              <button class="export-button" type="button" [disabled]="!rows.length || isExporting" (click)="exportWorkbook()">{{ isExporting ? 'Exporting…' : 'Export Excel' }}</button>
+            </div>
+
+            @if (rows.length) {
+              <div class="table-scroll mentee-scroll" tabindex="0" role="region" aria-label="Mentee table">
+                <table class="data-table mentees-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" [attr.aria-sort]="menteeSort('name')"><button class="sort-button" type="button" (click)="toggleMenteeSort('name')">Mentee <span aria-hidden="true">{{ sortIndicator('name') }}</span></button></th>
+                      <th scope="col">{{ languageService.t('adminCohort') }}</th>
+                      <th scope="col" [attr.aria-sort]="menteeSort('createdAt')">
+                        <button class="sort-button" type="button" (click)="toggleMenteeSort('createdAt')">{{ languageService.t('adminAccountCreated') }} <span aria-hidden="true">{{ sortIndicator('createdAt') }}</span></button>
+                      </th>
+                      <th scope="col" [attr.aria-sort]="menteeSort('status')"><button class="sort-button" type="button" (click)="toggleMenteeSort('status')">Status <span aria-hidden="true">{{ sortIndicator('status') }}</span></button></th>
+                      <th scope="col">Selected mentor</th>
+                      <th scope="col" [attr.aria-sort]="menteeSort('selectedAt')"><button class="sort-button" type="button" (click)="toggleMenteeSort('selectedAt')">Selected at <span aria-hidden="true">{{ sortIndicator('selectedAt') }}</span></button></th>
+                      <th scope="col" [attr.aria-sort]="menteeSort('lastLoginAt')"><button class="sort-button" type="button" (click)="toggleMenteeSort('lastLoginAt')">Last login <span aria-hidden="true">{{ sortIndicator('lastLoginAt') }}</span></button></th>
+                      <th scope="col">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (row of rows; track row.id) {
+                      <tr>
+                        <td>
+                          <strong>{{ (row.firstName || row.lastName) ? getMenteeName(row) : 'Name unavailable' }}</strong>
+                        </td>
+                        <td><bdi>{{ getCohort(row) ?? languageService.t('adminUnspecifiedCohort') }}</bdi></td>
+                        <td><time>{{ formatDate(row.createdAt) }}</time></td>
+                        <td><span class="status" [class.waiting]="row.selectionStatus === 'waiting'">{{ row.selectionStatus }}</span></td>
+                        <td>{{ row.mentorName ?? '—' }}</td>
+                        <td>
+                          <time>{{ formatDate(row.selectedAt) }}</time>
+                        </td>
+                        <td>
+                          <time>{{ row.lastLoginAt ? formatDate(row.lastLoginAt) : 'Never logged in' }}</time>
+                        </td>
+                        <td>
+                          <button class="refresh-button" type="button" aria-haspopup="dialog"
+                            [attr.aria-label]="'View Top 3 for ' + getMenteeName(row)"
+                            (click)="openTop5(row.id); topMatchesDialog.showModal()">View Top 3</button>
+                          <button class="refresh-button" type="button" aria-haspopup="dialog"
+                            [attr.aria-label]="'Details for ' + getMenteeName(row)"
+                            (click)="details = {kind: 'mentee', row: row}; detailsDialog.showModal()">Details</button>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            } @else {
+              <p class="empty-state">{{ dashboard.rows.length ? 'No mentees match this search or filter.' : 'No mentees have been imported yet.' }}</p>
+            }
+          </section>
+        }
       </section>
 
-      <section class="recent-card" aria-labelledby="recent-selections-title">
-        <div class="section-heading">
-          <div>
-            <p class="eyebrow">Activity</p>
-            <h2 id="recent-selections-title">Recent selections</h2>
+      <section id="admin-panel-mentors" role="tabpanel" aria-labelledby="admin-tab-mentors" [hidden]="activeView !== 'mentors'">
+        @if (activeView === 'mentors') {
+          @let counts = mentorCounters;
+          <div class="summary-grid" role="group" aria-label="Filter mentors">
+            <button class="summary-card" type="button" [attr.aria-pressed]="mentorFilter === 'all'" (click)="setMentorFilter('all')">
+              <span>Total mentors</span><strong>{{ counts.all }}</strong>
+            </button>
+            <button class="summary-card selected" type="button" [attr.aria-pressed]="mentorFilter === 'available'" (click)="setMentorFilter('available')">
+              <span>Available</span><strong>{{ counts.available }}</strong>
+            </button>
+            <button class="summary-card" type="button" [attr.aria-pressed]="mentorFilter === 'assigned'" (click)="setMentorFilter('assigned')">
+              <span>Assigned</span><strong>{{ counts.assigned }}</strong>
+            </button>
           </div>
-          <span>Last 5</span>
-        </div>
-        @if (dashboard.recentSelections.length) {
-          <div class="recent-list">
-            @for (selection of dashboard.recentSelections; track selection.id) {
-              <article class="recent-row">
-                <div>
-                  <strong>{{ getMenteeName(selection) }}</strong>
-                  <small>{{ selection.mentorName ?? 'Mentor unavailable' }}</small>
-                </div>
-                <div class="recent-meta">
-                  <span>Rank {{ selection.selectedMentorRank ?? '—' }}</span>
-                  <small>{{ formatSelectedAt(selection.selectedAt) }}</small>
-                </div>
-              </article>
+
+          <section class="table-card" aria-labelledby="mentors-title">
+            @let rows = filteredMentorRows;
+            <div class="table-heading">
+              <h2 id="mentors-title">Mentors</h2>
+              <span role="status">{{ rows.length }} of {{ counts.all }} shown</span>
+            </div>
+            <div class="table-controls">
+              <label class="search-field" for="mentor-search">
+                <span>Search</span>
+                <input id="mentor-search" type="search" [(ngModel)]="mentorSearchTerm" placeholder="Mentor or assigned mentee" autocomplete="off">
+              </label>
+              <button class="export-button" type="button" [disabled]="!rows.length || isExporting" (click)="exportWorkbook()">{{ isExporting ? 'Exporting…' : 'Export Excel' }}</button>
+            </div>
+            @if (rows.length) {
+              <div class="table-scroll" tabindex="0" role="region" aria-label="Mentors table">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Mentor</th>
+                      <th scope="col">Availability</th>
+                      <th scope="col">Assigned mentee</th>
+                      <th scope="col">Assigned on</th>
+                      <th scope="col">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (mentor of rows; track mentor.id) {
+                      <tr>
+                        <td><strong>{{ mentor.mentorFullName ?? 'Mentor unavailable' }}</strong></td>
+                        <td><span class="status" [class.assigned]="mentor.assignmentStatus === 'assigned'">{{ mentor.assignmentStatus }}</span></td>
+                        <td>{{ mentor.assignedMenteeName === mentor.assignedMenteeEmail ? '—' : mentor.assignedMenteeName ?? '—' }}</td>
+                        <td><time>{{ formatDate(mentor.assignedAt) }}</time></td>
+                        <td><button type="button" class="refresh-button" aria-haspopup="dialog" [attr.aria-label]="'Details for ' + (mentor.mentorFullName ?? 'mentor')" (click)="details = {kind: 'mentor', row: mentor}; detailsDialog.showModal()">Details</button></td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            } @else {
+              <p class="empty-state">No mentors match this search or filter.</p>
+            }
+          </section>
+        }
+      </section>
+
+      <section id="admin-panel-relationships" role="tabpanel" aria-labelledby="admin-tab-relationships" [hidden]="activeView !== 'relationships'">
+        @if (activeView === 'relationships') {
+          @let counts = relationshipCounters;
+          <div class="summary-grid" role="group" aria-label="Filter relationships">
+            <button class="summary-card" type="button" [attr.aria-pressed]="relationshipFilter === 'all'" (click)="relationshipFilter = 'all'">
+              <span>Total relationships</span><strong>{{ counts.all }}</strong>
+            </button>
+            @for (status of relationshipStatusKeys; track status) {
+              <button class="summary-card" type="button" [class.selected]="status === 'selected'"
+                [attr.aria-pressed]="relationshipFilter === status" (click)="relationshipFilter = status">
+                <span>{{ relationshipStatuses[status] }}</span><strong>{{ counts[status] }}</strong>
+              </button>
             }
           </div>
-        } @else {
-          <p class="empty-state">No mentor selections yet.</p>
-        }
-      </section>
 
-      <nav class="view-tabs" aria-label="Admin data views">
-        <button type="button" [class.is-active]="activeView === 'mentees'" (click)="activeView = 'mentees'">Mentees</button>
-        <button type="button" [class.is-active]="activeView === 'mentors'" (click)="activeView = 'mentors'">Mentors</button>
-      </nav>
-
-      @if (activeView === 'mentees') {
-      <section class="table-card" aria-labelledby="mentees-title">
-        <div class="table-heading">
-          <div>
-            <p class="eyebrow">Mentees</p>
-            <h2 id="mentees-title">Selection status</h2>
-          </div>
-          <span>{{ filteredRows.length }} of {{ dashboard.totalMentees }} shown</span>
-        </div>
-
-        @let cohorts = cohortStats;
-        @if (cohorts.length) {
-          <div class="table-scroll cohort-overview">
-            <table class="cohort-table">
-              <caption>{{ languageService.t('adminCohortStats') }}</caption>
-              <thead>
-                <tr>
-                  <th scope="col">{{ languageService.t('adminCohort') }}</th>
-                  <th scope="col">{{ languageService.t('adminTotalMentees') }}</th>
-                  <th scope="col">{{ languageService.t('adminLoggedIn') }}</th>
-                  <th scope="col">{{ languageService.t('adminSelected') }}</th>
-                  <th scope="col">{{ languageService.t('adminAssigned') }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (stats of cohorts; track stats.cohort) {
-                  <tr>
-                    <th scope="row"><bdi>{{ stats.cohort ?? languageService.t('adminUnspecifiedCohort') }}</bdi></th>
-                    <td>{{ stats.total }}</td>
-                    <td>{{ stats.loggedIn }}</td>
-                    <td>{{ stats.selected }}</td>
-                    <td>{{ stats.assigned }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          </div>
-        }
-
-        <div class="table-controls mentee-controls">
-          <label class="search-field" for="mentee-search">
-            <span>Search</span>
-            <input id="mentee-search" type="search" [(ngModel)]="searchTerm" placeholder="Mentee, email, or mentor" autocomplete="off">
-          </label>
-          <label class="search-field cohort-field" for="mentee-cohort">
-            <span>{{ languageService.t('adminCohort') }}</span>
-            <select id="mentee-cohort" [(ngModel)]="cohortFilter">
-              <option [ngValue]="undefined">{{ languageService.t('adminAllCohorts') }}</option>
-              @for (stats of cohorts; track stats.cohort) {
-                <option [ngValue]="stats.cohort">{{ stats.cohort ?? languageService.t('adminUnspecifiedCohort') }}</option>
-              }
-            </select>
-          </label>
-          <div class="filter-group" role="group" aria-label="Filter by selection status">
-            <button type="button" [class.is-active]="selectedFilter === 'all'" (click)="setFilter('all')">All</button>
-            <button type="button" [class.is-active]="selectedFilter === 'waiting'" (click)="setFilter('waiting')">Waiting</button>
-            <button type="button" [class.is-active]="selectedFilter === 'selected'" (click)="setFilter('selected')">Selected</button>
-          </div>
-          <button class="export-button" type="button" [disabled]="!filteredRows.length || isExporting" (click)="exportWorkbook()">{{ isExporting ? 'Exporting…' : 'Export Excel' }}</button>
-        </div>
-
-        @if (filteredRows.length) {
-          <p class="first-event-note" id="first-event-note">{{ languageService.t('adminFirstEventNote') }}</p>
-          <div class="table-scroll mentee-scroll">
-            <table class="mentees-table" aria-describedby="first-event-note">
-              <thead>
-                <tr>
-                  <th scope="col"><button class="sort-button" type="button" (click)="toggleMenteeSort('name')">Mentee <span>{{ sortIndicator('name') }}</span></button></th>
-                  <th scope="col">{{ languageService.t('adminCohort') }}</th>
-                  <th scope="col" [attr.aria-sort]="menteeSortKey === 'createdAt' ? (menteeSortDirection === 'asc' ? 'ascending' : 'descending') : null">
-                    <button class="sort-button" type="button" (click)="toggleMenteeSort('createdAt')">{{ languageService.t('adminAccountCreated') }} <span>{{ sortIndicator('createdAt') }}</span></button>
-                  </th>
-                  <th scope="col"><button class="sort-button" type="button" (click)="toggleMenteeSort('status')">Status <span>{{ sortIndicator('status') }}</span></button></th>
-                  <th scope="col">Selected mentor</th>
-                  <th scope="col">Mentor email</th>
-                  <th scope="col"><button class="sort-button" type="button" (click)="toggleMenteeSort('selectedAt')">Selected at <span>{{ sortIndicator('selectedAt') }}</span></button></th>
-                  <th scope="col"><button class="sort-button" type="button" (click)="toggleMenteeSort('lastLoginAt')">Last login <span>{{ sortIndicator('lastLoginAt') }}</span></button></th>
-                  <th scope="col">Top 3</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (row of filteredRows; track row.id) {
-                  <tr>
-                    <td>
-                      <strong>{{ getMenteeName(row) }}</strong>
-                      <small>{{ row.email }}</small>
-                    </td>
-                    <td><bdi>{{ getCohort(row) ?? languageService.t('adminUnspecifiedCohort') }}</bdi></td>
-                    <td><time>{{ formatCreatedAt(row.createdAt) }}</time></td>
-                    <td><span class="status" [class.waiting]="row.selectionStatus === 'waiting'">{{ row.selectionStatus }}</span></td>
-                    <td>{{ row.mentorName ?? '—' }}</td>
-                    <td>
-                      @if (row.mentorEmail; as mentorEmail) {
-                        <div class="email-action">
-                          <span>{{ mentorEmail }}</span>
-                          <button type="button" (click)="copyMentorEmail(mentorEmail)">{{ copiedMentorEmail === mentorEmail ? 'Copied' : 'Copy' }}</button>
-                        </div>
-                      } @else {
-                        —
-                      }
-                    </td>
-                    <td>
-                      <time>{{ formatSelectedAt(row.selectedAt) }}</time>
-                      @if (row.firstSelectionAt) {
-                        <small>{{ languageService.t('adminFirstSelection') }} · <time>{{ formatSelectedAt(row.firstSelectionAt) }}</time></small>
-                      }
-                    </td>
-                    <td>
-                      <time>{{ formatLastLogin(row.lastLoginAt) }}</time>
-                      @if (row.firstLoginAt) {
-                        <small>{{ languageService.t('adminFirstLogin') }} · <time>{{ formatSelectedAt(row.firstLoginAt) }}</time></small>
-                      }
-                    </td>
-                    <td>
-                      <button class="refresh-button" type="button" [attr.aria-expanded]="expandedTop5MenteeId === row.id" (click)="toggleTop5(row.id)">
-                        {{ expandedTop5MenteeId === row.id ? 'Hide Top 3' : 'View Top 3' }}
-                      </button>
-                    </td>
-                  </tr>
-                  @if (expandedTop5MenteeId === row.id) {
-                    <tr class="top-five-detail-row" [class.is-opening]="openingTop5MenteeId === row.id" [class.is-closing]="closingTop5MenteeId === row.id">
-                      <td colspan="9">
-                        <section class="recent-card top-five-panel" [attr.aria-label]="'Top 3 matches for ' + getMenteeName(row)">
-                          <div class="top-five-content">
-                            <div class="section-heading top-five-heading">
-                              <strong>Top 3 matches</strong>
-                              <span>Details shown on demand</span>
-                            </div>
-                            @if (isTop5Loading(row.id)) {
-                              <p class="top-five-state">Loading Top 3 matches…</p>
-                            } @else if (getTop5Matches(row.id); as topMatches) {
-                              @if (topMatches.length) {
-                                <div class="top-five-scroll" style="overflow-x: auto">
-                                  <table class="top-five-table" style="min-width: 720px">
-                                    <thead>
-                                      <tr>
-                                        <th scope="col">Rank</th>
-                                        <th scope="col">Mentor</th>
-                                        <th scope="col">Mentor email</th>
-                                        <th scope="col">Match score</th>
-                                        <th scope="col">Status</th>
-                                        <th scope="col">Actions</th>
-                                      </tr>
-                                    </thead>
-                                    <tbody>
-                                      @for (match of topMatches; track match.id) {
-                                        <tr>
-                                          <td>{{ match.rank }}</td>
-                                          <td>
-                                            {{ match.mentorFullName ?? 'Mentor unavailable' }}
-                                            <button class="match-reason-button" type="button" (click)="openMatchReason(match)">{{ languageService.t('viewMatchReason') }}</button>
-                                          </td>
-                                          <td>{{ match.mentorEmail ?? '—' }}</td>
-                                          <td>{{ match.matchScore }}%</td>
-                                          <td>
-                                            @if (match.isUnavailable) {
-                                              <span class="status assigned">Unavailable</span>
-                                            } @else {
-                                              <select class="refresh-button" [value]="getTopMatchStatus(match)" [disabled]="!!updatingTop5MatchId || !!removingTop5MatchId" [attr.aria-label]="'Status for ' + (match.mentorFullName ?? 'mentor')" (change)="updateTopMatchStatus(row.id, match, $event)">
-                                                <option value="available">Available</option>
-                                                <option value="notInterested" [disabled]="getTopMatchStatus(match) === 'selected'">Not interested</option>
-                                                <option value="selected">Selected</option>
-                                              </select>
-                                            }
-                                          </td>
-                                          <td>
-                                            <button class="refresh-button" type="button" [disabled]="!!updatingTop5MatchId || !!removingTop5MatchId" [attr.aria-label]="'Remove match with ' + (match.mentorFullName ?? 'mentor')" (click)="removeMatch(row.id, match)">
-                                              {{ removingTop5MatchId === match.id ? 'Removing…' : 'Remove Match' }}
-                                            </button>
-                                          </td>
-                                        </tr>
-                                      }
-                                    </tbody>
-                                  </table>
-                                </div>
-                              } @else {
-                                <p class="top-five-state">No matches are available for this mentee.</p>
-                              }
-                            } @else if (hasTop5LoadError(row.id)) {
-                              <p class="top-five-state" role="alert">Unable to load this mentee’s Top 3. Close and reopen to try again.</p>
-                            }
-                            @if (top5StatusError) {
-                              <p class="top-five-state" role="alert">{{ top5StatusError }}</p>
-                            }
-                          </div>
-                        </section>
-                      </td>
+          <section class="table-card" aria-labelledby="relationships-title">
+            @let rows = filteredRelationships;
+            @if (invitationNotice) { <p class="detail-note" role="status">{{ invitationNotice }}</p> }
+            <div class="table-heading">
+              <h2 id="relationships-title">Relationships</h2>
+              <span role="status">{{ rows.length }} of {{ counts.all }} shown</span>
+            </div>
+            <div class="table-controls">
+              <label class="search-field" for="relationship-search">
+                <span>Search</span>
+                <input id="relationship-search" type="search" [(ngModel)]="relationshipSearchTerm" placeholder="Mentee, mentor, or email" autocomplete="off">
+              </label>
+            </div>
+            @if (rows.length) {
+              <div class="table-scroll" tabindex="0" role="region" aria-label="Relationships table">
+                <table class="data-table relationships-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Mentee</th>
+                      <th scope="col">Mentor</th>
+                      <th scope="col">{{ languageService.t('adminCohort') }}</th>
+                      <th scope="col">Selected on</th>
+                      <th scope="col">Assignment</th>
+                      <th scope="col">Lifecycle status</th>
+                      <th scope="col">Last sent</th>
+                      <th scope="col">Actions</th>
                     </tr>
-                  }
-                }
-              </tbody>
-            </table>
-          </div>
-        } @else {
-          <p class="empty-state">{{ dashboard.rows.length ? 'No mentees match this search or filter.' : 'No mentees have been imported yet.' }}</p>
+                  </thead>
+                  <tbody>
+                    @for (relationship of rows; track relationship.mentee.id) {
+                      <tr>
+                        <td><strong>{{ (relationship.mentee.firstName || relationship.mentee.lastName) ? getMenteeName(relationship.mentee) : 'Name unavailable' }}</strong></td>
+                        <td>{{ relationship.mentee.mentorName ?? 'Mentor unavailable' }}</td>
+                        <td><bdi>{{ getCohort(relationship.mentee) ?? languageService.t('adminUnspecifiedCohort') }}</bdi></td>
+                        <td><time>{{ formatDate(relationship.mentee.selectedAt) }}</time></td>
+                        <td>{{ relationship.mentee.assignedMentorKeys.includes(relationship.mentorKey) ? 'Assigned' : 'No assignment recorded' }}</td>
+                        <td>
+                          <span class="status">{{ relationshipStatuses[relationship.status] }}</span>
+                          @if (needsInvitationFollowUp(relationship)) {
+                            <small class="invitation-follow-up">Follow up · unconnected 7+ days</small>
+                          }
+                        </td>
+                        <td><time>{{ formatDate(relationship.invitedAt) }}</time></td>
+                        <td>
+                          @if (canQueueInvitation(relationship)) {
+                            <button class="refresh-button" type="button" aria-haspopup="dialog" [disabled]="approving || isLoading"
+                              (click)="openInvitationConfirmation(relationship); invitationDialog.showModal()">
+                              {{ relationship.invitationState === 'sent' ? 'Resend Invitation' : 'Approve Invitation' }}
+                            </button>
+                          }
+                          <button type="button" class="refresh-button" aria-haspopup="dialog" [attr.aria-label]="'Details for ' + (getMenteeName(relationship.mentee))" (click)="details = {kind: 'relationship', row: relationship}; detailsDialog.showModal()">Details</button></td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            } @else {
+              <p class="empty-state">{{ counts.all ? 'No relationships match this search or filter.' : 'No mentor selections in this cohort.' }}</p>
+            }
+          </section>
         }
       </section>
-      } @else {
-      <section class="table-card" aria-labelledby="mentors-title">
-        <div class="table-heading">
-          <div>
-            <p class="eyebrow">Mentors</p>
-            <h2 id="mentors-title">Mentor availability</h2>
-            <small>Mentors in current matches and preserved selections or assignments.</small>
-          </div>
-          <span>{{ filteredMentorRows.length }} of {{ dashboard.mentorRows.length }} shown</span>
-        </div>
-
-        <div class="table-controls">
-          <label class="search-field" for="mentor-search">
-            <span>Search</span>
-            <input id="mentor-search" type="search" [(ngModel)]="mentorSearchTerm" placeholder="Mentor or assigned mentee" autocomplete="off">
-          </label>
-          <div class="filter-group" role="group" aria-label="Filter by mentor availability">
-            <button type="button" [class.is-active]="mentorFilter === 'all'" (click)="setMentorFilter('all')">All</button>
-            <button type="button" [class.is-active]="mentorFilter === 'available'" (click)="setMentorFilter('available')">Available</button>
-            <button type="button" [class.is-active]="mentorFilter === 'assigned'" (click)="setMentorFilter('assigned')">Assigned</button>
-          </div>
-          <button class="export-button" type="button" [disabled]="!filteredMentorRows.length || isExporting" (click)="exportWorkbook()">{{ isExporting ? 'Exporting…' : 'Export Excel' }}</button>
-        </div>
-
-        @if (filteredMentorRows.length) {
-          <div class="table-scroll">
-            <table class="mentors-table">
-              <thead>
-                <tr>
-                  <th scope="col">Mentor</th>
-                  <th scope="col">Email</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Assigned mentee</th>
-                  <th scope="col">Assigned at</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (mentor of filteredMentorRows; track mentor.id) {
-                  <tr>
-                    <td>
-                      <strong>{{ mentor.mentorFullName ?? '—' }}</strong>
-                      @if (mentor.activeMatchCount === 0) {
-                        <small>No current matches</small>
-                      }
-                    </td>
-                    <td>{{ mentor.mentorEmail ?? '—' }}</td>
-                    <td><span class="status" [class.available]="mentor.assignmentStatus === 'available'" [class.assigned]="mentor.assignmentStatus === 'assigned'">{{ mentor.assignmentStatus }}</span></td>
-                    <td>
-                      @if (mentor.assignedMenteeName; as assignedMenteeName) {
-                        <strong>{{ assignedMenteeName }}</strong>
-                        <small>{{ mentor.assignedMenteeEmail }}</small>
-                      } @else {
-                        —
-                      }
-                    </td>
-                    <td>{{ formatSelectedAt(mentor.assignedAt) }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          </div>
-        } @else {
-          <p class="empty-state">No mentors match this search or filter.</p>
-        }
-      </section>
-      }
     </section>
   } @else if (isLoading) {
     <section class="admin-content access-state" aria-live="polite">
@@ -367,31 +321,220 @@
   }
 </main>
 
-@if (selectedTop5Match; as match) {
-  @if (getTopMatchDetails(match.id); as details) {
-    <div class="match-reason-overlay" role="dialog" aria-modal="true" [attr.aria-label]="languageService.t('viewMatchReason')" [attr.dir]="languageService.language() === 'he' ? 'rtl' : 'ltr'" (click)="closeMatchReason()">
-      <section class="match-reason-modal" (click)="$event.stopPropagation()">
-        <div class="match-reason-header">
-          <button type="button" (click)="closeMatchReason()" [attr.aria-label]="languageService.t('close')">×</button>
+<dialog #topMatchesDialog class="top-matches-dialog" aria-labelledby="top-matches-title" (close)="closeTop5()">
+  <div class="section-heading">
+    <h2 id="top-matches-title">Top 3 matches @if (top5MenteeName) { for {{ top5MenteeName }} }</h2>
+    <button class="refresh-button" type="button" autofocus [attr.aria-label]="languageService.t('close')" (click)="topMatchesDialog.close()">×</button>
+  </div>
+  @if (expandedTop5MenteeId; as menteeUid) {
+    @if (isTop5Loading(menteeUid)) {
+      <p class="top-five-state">Loading Top 3 matches…</p>
+    } @else if (getTop5Matches(menteeUid); as topMatches) {
+      @if (topMatches.length) {
+        <div class="top-five-scroll" tabindex="0" role="region" aria-label="Match details">
+          <table class="top-five-table">
+            <thead>
+              <tr>
+                <th scope="col">Rank</th>
+                <th scope="col">Mentor</th>
+                <th scope="col">Match score</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (match of (showAdditionalMatches ? topMatches : topMatches.slice(0, 3)); track match.id) {
+                <tr>
+                  <td>{{ match.rank }}</td>
+                  <td>
+                    {{ match.mentorFullName ?? 'Mentor unavailable' }}
+                    @if (getTopMatchDetails(match.id)) {
+                      <button class="match-reason-button" type="button" aria-haspopup="dialog" (click)="openMatchReason(match); matchReasonDialog.showModal()">{{ languageService.t('viewMatchReason') }}</button>
+                    }
+                  </td>
+                  <td>{{ match.matchScore }}%</td>
+                  <td>
+                    @if (match.isUnavailable) {
+                      <span class="status assigned">Unavailable</span>
+                    } @else {
+                      <select class="refresh-button" [value]="getTopMatchStatus(match)" [disabled]="!!updatingTop5MatchId || !!removingTop5MatchId" [attr.aria-label]="'Status for ' + (match.mentorFullName ?? 'mentor')" (change)="updateTopMatchStatus(menteeUid, match, $event)">
+                        <option value="available">Available</option>
+                        <option value="notInterested" [disabled]="getTopMatchStatus(match) === 'selected'">Not interested</option>
+                        <option value="selected">Selected</option>
+                      </select>
+                    }
+                  </td>
+                  <td>
+                    <button type="button" class="refresh-button" aria-haspopup="dialog" [attr.aria-label]="'Details for ' + (match.mentorFullName ?? 'mentor')" (click)="details = {kind: 'recommendation', row: match}; detailsDialog.showModal()">Details</button>
+                    <button class="refresh-button" type="button" [disabled]="!!updatingTop5MatchId || !!removingTop5MatchId" [attr.aria-label]="'Remove match with ' + (match.mentorFullName ?? 'mentor')" (click)="removeMatch(menteeUid, match)">
+                      {{ removingTop5MatchId === match.id ? 'Removing…' : 'Remove Match' }}
+                    </button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
         </div>
-        <p class="match-reason-score"><strong>{{ match.matchScore }}%</strong> {{ languageService.t('match') }}</p>
-        <section class="match-reason-section">
-          <h3>{{ languageService.t('whyGoodFit') }}</h3>
-          <ul>
-            @for (reason of getLocalizedArray(details.reasons); track reason) {
-              <li><span aria-hidden="true">✓</span>{{ reason }}</li>
-            }
-          </ul>
-        </section>
-        <section class="match-reason-section">
-          <h3>{{ languageService.t('areasOfConnection') }}</h3>
-          <div class="match-reason-areas">
-            @for (area of getLocalizedArray(details.matchedAreas); track $index) {
-              <span>{{ area }}</span>
-            }
-          </div>
-        </section>
+        @if (topMatches.length > 3) {
+          <button class="refresh-button additional-matches" type="button" [attr.aria-expanded]="showAdditionalMatches"
+            (click)="showAdditionalMatches = !showAdditionalMatches">
+            {{ showAdditionalMatches ? 'Hide additional matches' : 'Show additional matches' }}
+          </button>
+        }
+      } @else {
+        <p class="top-five-state">No matches are available for this mentee.</p>
+      }
+    } @else if (hasTop5LoadError(menteeUid)) {
+      <p class="top-five-state" role="alert">Unable to load this mentee’s Top 3. Close and reopen to try again.</p>
+    }
+    @if (top5StatusError) {
+      <p class="top-five-state" role="alert">{{ top5StatusError }}</p>
+    }
+  }
+</dialog>
+
+<dialog #matchReasonDialog class="match-reason-modal" [attr.aria-label]="languageService.t('viewMatchReason')"
+  [attr.dir]="languageService.language() === 'he' ? 'rtl' : 'ltr'" (close)="closeMatchReason()">
+  <div class="match-reason-header">
+    <button type="button" autofocus (click)="matchReasonDialog.close()" [attr.aria-label]="languageService.t('close')">×</button>
+  </div>
+  @if (selectedTop5Match; as match) {
+    @if (getTopMatchDetails(match.id); as details) {
+      <p class="match-reason-score"><strong>{{ match.matchScore }}%</strong> {{ languageService.t('match') }}</p>
+      <section class="match-reason-section">
+        <h3>{{ languageService.t('whyGoodFit') }}</h3>
+        <ul>
+          @for (reason of getLocalizedArray(details.reasons); track reason) {
+            <li><span aria-hidden="true">✓</span>{{ reason }}</li>
+          }
+        </ul>
       </section>
+      <section class="match-reason-section">
+        <h3>{{ languageService.t('areasOfConnection') }}</h3>
+        <div class="match-reason-areas">
+          @for (area of getLocalizedArray(details.matchedAreas); track $index) {
+            <span>{{ area }}</span>
+          }
+        </div>
+      </section>
+    }
+  }
+</dialog>
+
+<dialog #detailsDialog class="top-matches-dialog record-dialog" aria-labelledby="record-title" (close)="details = null">
+  <div class="section-heading">
+    <h2 id="record-title">Details</h2>
+    <button class="refresh-button" type="button" autofocus [attr.aria-label]="languageService.t('close')" (click)="detailsDialog.close()">×</button>
+  </div>
+  @if (details; as detail) {
+    <dl class="record-details">
+      @switch (detail.kind) {
+        @case ('mentee') {
+          @let row = detail.row;
+          <div><dt>Mentee</dt><dd>{{ getMenteeName(row) }}</dd></div>
+          <div><dt>Mentee email</dt><dd class="email-action">
+            @if (row.email; as email) {
+              <bdi>{{ email }}</bdi>
+              <button type="button" (click)="copyMentorEmail(email)">{{ copiedMentorEmail === email ? 'Copied' : 'Copy' }}</button>
+            } @else { — }
+          </dd></div>
+          <div><dt>Selected mentor</dt><dd>{{ row.mentorName ?? '—' }}</dd></div>
+          <div><dt>Mentor email</dt><dd class="email-action">
+            @if (row.mentorEmail; as email) {
+              <bdi>{{ email }}</bdi>
+              <button type="button" (click)="copyMentorEmail(email)">{{ copiedMentorEmail === email ? 'Copied' : 'Copy' }}</button>
+            } @else { — }
+          </dd></div>
+          <div><dt>{{ languageService.t('adminAccountCreated') }}</dt><dd>{{ formatSelectedAt(row.createdAt) }}</dd></div>
+          <div><dt>Last login</dt><dd>{{ formatLastLogin(row.lastLoginAt) }}</dd></div>
+          <div><dt>{{ languageService.t('adminFirstLogin') }}</dt><dd>{{ formatSelectedAt(row.firstLoginAt) }}</dd></div>
+          <div><dt>Selected at</dt><dd>{{ formatSelectedAt(row.selectedAt) }}</dd></div>
+          <div><dt>{{ languageService.t('adminFirstSelection') }}</dt><dd>{{ formatSelectedAt(row.firstSelectionAt) }}</dd></div>
+        }
+        @case ('mentor') {
+          @let row = detail.row;
+          <div><dt>Mentor</dt><dd>{{ row.mentorFullName ?? 'Mentor unavailable' }}</dd></div>
+          <div><dt>Mentor email</dt><dd class="email-action">
+            @if (row.mentorEmail; as email) {
+              <bdi>{{ email }}</bdi>
+              <button type="button" (click)="copyMentorEmail(email)">{{ copiedMentorEmail === email ? 'Copied' : 'Copy' }}</button>
+            } @else { — }
+          </dd></div>
+          <div><dt>Assigned mentee</dt><dd>{{ row.assignedMenteeName ?? '—' }}</dd></div>
+          <div><dt>Mentee email</dt><dd class="email-action">
+            @if (row.assignedMenteeEmail; as email) {
+              <bdi>{{ email }}</bdi>
+              <button type="button" (click)="copyMentorEmail(email)">{{ copiedMentorEmail === email ? 'Copied' : 'Copy' }}</button>
+            } @else { — }
+          </dd></div>
+          <div><dt>Assigned at</dt><dd>{{ formatSelectedAt(row.assignedAt) }}</dd></div>
+          <div><dt>Current matches across cohorts</dt><dd>{{ row.activeMatchCount }}</dd></div>
+        }
+        @case ('relationship') {
+          @let row = detail.row;
+          <div><dt>Mentee</dt><dd>{{ getMenteeName(row.mentee) }}</dd></div>
+          <div><dt>Mentee email</dt><dd class="email-action">
+            @if (row.mentee.email; as email) {
+              <bdi>{{ email }}</bdi>
+              <button type="button" (click)="copyMentorEmail(email)">{{ copiedMentorEmail === email ? 'Copied' : 'Copy' }}</button>
+            } @else { — }
+          </dd></div>
+          <div><dt>Mentor</dt><dd>{{ row.mentee.mentorName ?? 'Mentor unavailable' }}</dd></div>
+          <div><dt>Mentor email</dt><dd class="email-action">
+            @if (row.mentee.mentorEmail; as email) {
+              <bdi>{{ email }}</bdi>
+              <button type="button" (click)="copyMentorEmail(email)">{{ copiedMentorEmail === email ? 'Copied' : 'Copy' }}</button>
+            } @else { — }
+          </dd></div>
+          @if (row.invitationId) {
+            <div><dt>Invitation ID</dt><dd>{{ row.invitationId }}</dd></div>
+            <div><dt>Delivery state</dt><dd>{{ row.invitationState }}</dd></div>
+            <div><dt>Approved at</dt><dd>{{ formatSelectedAt(row.invitationApprovedAt) }}</dd></div>
+            <div><dt>Delivery updated</dt><dd>{{ formatSelectedAt(row.invitationUpdatedAt) }}</dd></div>
+            <div><dt>Last successful send</dt><dd>{{ formatSelectedAt(row.invitedAt) }}</dd></div>
+          }
+          <div><dt>Mentor record ID</dt><dd>{{ row.mentorKey }}</dd></div>
+          <div><dt>Lifecycle status</dt><dd>{{ relationshipStatuses[row.status] }}</dd></div>
+          <div><dt>Selected at</dt><dd>{{ formatSelectedAt(row.mentee.selectedAt) }}</dd></div>
+          <div><dt>Selected rank</dt><dd>{{ row.mentee.selectedMentorRank ?? '—' }}</dd></div>
+        }
+        @case ('recommendation') {
+          @let row = detail.row;
+          <div><dt>Mentor</dt><dd>{{ row.mentorFullName ?? 'Mentor unavailable' }}</dd></div>
+          <div><dt>Mentor email</dt><dd class="email-action">
+            @if (row.mentorEmail; as email) {
+              <bdi>{{ email }}</bdi>
+              <button type="button" (click)="copyMentorEmail(email)">{{ copiedMentorEmail === email ? 'Copied' : 'Copy' }}</button>
+            } @else { — }
+          </dd></div>
+          <div><dt>Rank</dt><dd>{{ row.rank }}</dd></div>
+          <div><dt>Match score</dt><dd>{{ row.matchScore + '%' }}</dd></div>
+        }
+      }
+    </dl>
+    @if (detail.kind === 'mentee') {
+      <p class="detail-note">{{ languageService.t('adminFirstEventNote') }}</p>
+    }
+  }
+</dialog>
+
+<dialog #invitationDialog class="top-matches-dialog record-dialog" aria-labelledby="invitation-title"
+  (cancel)="approving && $event.preventDefault()" (close)="invitationConfirmation = null">
+  <div class="section-heading">
+    <h2 id="invitation-title">{{ invitationConfirmation?.invitationState === 'sent' ? 'Resend invitation' : 'Approve invitation' }}</h2>
+    <button class="refresh-button" type="button" autofocus [disabled]="approving" aria-label="Close" (click)="invitationDialog.close()">×</button>
+  </div>
+  @if (invitationConfirmation; as row) {
+    <dl class="record-details">
+      <div><dt>Mentor</dt><dd>{{ row.mentee.mentorName ?? '—' }}</dd></div>
+      <div><dt>Email</dt><dd><bdi>{{ row.mentee.mentorEmail }}</bdi></dd></div>
+      <div><dt>Mentee</dt><dd>{{ (row.mentee.firstName || row.mentee.lastName) ? getMenteeName(row.mentee) : 'Name unavailable' }}</dd></div>
+    </dl>
+    @if (invitationError) { <p class="detail-note" role="alert">{{ invitationError }}</p> }
+    <div class="invitation-dialog-actions">
+      <button class="refresh-button" type="button" [disabled]="approving" (click)="confirmInvitation(invitationDialog)">
+        {{ row.invitationState === 'sent' ? 'Queue resend' : 'Queue invitation' }}
+      </button>
     </div>
   }
-}
+</dialog>

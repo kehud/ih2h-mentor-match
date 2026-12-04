@@ -1,10 +1,12 @@
 import { Injectable, inject } from '@angular/core';
 import {
   Firestore,
+  Timestamp,
   collection,
   deleteField,
   doc,
   getDocs,
+  getDocFromServer,
   query,
   runTransaction,
   serverTimestamp,
@@ -23,12 +25,60 @@ import {
 } from '../models/admin.model';
 import { Match } from '../models/match.model';
 
+export function normalizeAdminCohort(cohort: unknown): string | null {
+  return typeof cohort === 'string' ? cohort.trim() || null : null;
+}
+
 @Injectable({
   providedIn: 'root'
 })
 export class AdminService {
   private readonly firestore = inject(Firestore);
   private cachedMatches: Match[] | null = null;
+
+  isLocalOperatorUI(): boolean {
+    return ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+  }
+
+  async canApproveInvitations(uid: string): Promise<boolean> {
+    if (!this.isLocalOperatorUI()) return false;
+    const user = await getDocFromServer(doc(this.firestore, 'users', uid));
+    return user.get('role') === 'admin' && user.get('canApproveInvitations') === true;
+  }
+
+  async queueInvitation(
+    uid: string,
+    mentee: AdminMenteeRow,
+    mentor: AdminMentorRow,
+    resendOf?: string
+  ): Promise<string> {
+    const assignedAt = mentor.assignedAt;
+    const recipient = mentee.mentorEmail;
+    if (!this.isLocalOperatorUI() || !(assignedAt instanceof Timestamp) || !recipient) {
+      throw new Error('Refresh and check the assignment and invitation recipient.');
+    }
+    const profileRef = doc(this.firestore, 'mentorSharedProfiles', mentor.id);
+    const job = doc(collection(this.firestore, 'mentorInvitations'));
+    await runTransaction(this.firestore, async transaction => {
+      const profile = await transaction.get(profileRef);
+      const prior: unknown = profile.get('assignedAt');
+      const now = serverTimestamp();
+      if (profile.get('menteeUid') !== mentee.id || !(prior instanceof Timestamp) || !prior.isEqual(assignedAt)) {
+        // Only the existing account name may be copied. Never fall back to the login email.
+        const displayName = [mentee.firstName, mentee.lastName].filter(Boolean).join(' ');
+        if (!displayName.trim() || displayName.includes('@')) throw new Error('The mentee has no shareable display name.');
+        transaction.set(profileRef, { displayName, menteeUid: mentee.id, assignedAt, approvedAt: now });
+      }
+      transaction.set(job, {
+        mentorKey: mentor.id, menteeUid: mentee.id, assignedAt, recipient,
+        approvedBy: uid, approvedAt: now, state: 'approved', ...(resendOf ? { resendOf } : {})
+      });
+      transaction.update(doc(this.firestore, 'mentorAssignments', mentor.id), {
+        invitationId: job.id, invitationState: 'approved', invitationApprovedAt: now
+      });
+    });
+    return job.id;
+  }
 
   async getDashboard(): Promise<AdminDashboard> {
     const [menteesSnapshot, assignmentsSnapshot, mentorsSnapshot, usersSnapshot, matchesSnapshot] = await Promise.all([
@@ -58,10 +108,19 @@ export class AdminService {
     const mentors = mentorsSnapshot.docs
       .map(document => ({ id: document.id, ...document.data() } as AdminMentor));
     const matches = matchesSnapshot.docs.map(document => ({ ...document.data(), id: document.id } as Match));
+    const menteesById = new Map(mentees.map(mentee => [mentee.id, mentee]));
     const activeMatchCounts = new Map<string, number>();
+    const activeMatchCountsByCohort = new Map<string, Map<string | null, number>>();
     matches.forEach(match => {
       if (match.mentorKey && !adminUserIds.has(match.menteeId)) {
         activeMatchCounts.set(match.mentorKey, (activeMatchCounts.get(match.mentorKey) ?? 0) + 1);
+        const mentee = menteesById.get(match.menteeId);
+        if (mentee) {
+          const cohort = normalizeAdminCohort(mentee.cohort);
+          const counts = activeMatchCountsByCohort.get(match.mentorKey) ?? new Map<string | null, number>();
+          counts.set(cohort, (counts.get(cohort) ?? 0) + 1);
+          activeMatchCountsByCohort.set(match.mentorKey, counts);
+        }
       }
     });
     const mentorsByKey = new Map(mentors.map(mentor => [mentor.id, mentor]));
@@ -71,7 +130,6 @@ export class AdminService {
       ...assignments.map(assignment => assignment.id),
       ...mentees.flatMap(mentee => mentee.selectedMentorKey ? [mentee.selectedMentorKey] : [])
     ]);
-    const menteesById = new Map(mentees.map(mentee => [mentee.id, mentee]));
     const assignmentsByMentorKey = new Map(assignments.map(assignment => [assignment.id, assignment]));
     const selectedMenteesByMentorKey = new Map(mentees
       .filter(mentee => mentee.selectedMentorKey)
@@ -105,10 +163,23 @@ export class AdminService {
         return {
           ...mentor,
           activeMatchCount: activeMatchCounts.get(mentor.id) ?? 0,
+          activeMatchCountsByCohort: activeMatchCountsByCohort.get(mentor.id) ?? new Map(),
           assignmentStatus: assignment || selectedMentee ? 'assigned' : 'available',
           assignedMenteeUid: assignment?.menteeUid ?? selectedMentee?.id ?? null,
+          connectedMenteeUid: assignment?.assignedAt instanceof Timestamp
+            && assignment.portalAssignmentAt instanceof Timestamp
+            && assignment.portalAssignmentAt.isEqual(assignment.assignedAt)
+            && assignment.portalMenteeUid === assignment.menteeUid
+            && assignment.firstPortalAccessAt instanceof Timestamp
+            ? assignment.menteeUid : undefined,
           assignedMenteeName: assignedMentee ? this.getMenteeName(assignedMentee) : null,
           assignedMenteeEmail: assignedMentee?.email ?? null,
+          invitationId: assignment?.invitationId,
+          invitationState: assignment?.invitationState,
+          invitationApprovedAt: assignment?.invitationApprovedAt,
+          invitationUpdatedAt: assignment?.invitationUpdatedAt,
+          firstInvitedAt: assignment?.firstInvitedAt,
+          invitedAt: assignment?.invitedAt,
           assignedAt: assignment?.assignedAt ?? selectedMentee?.selectedAt
         };
       });

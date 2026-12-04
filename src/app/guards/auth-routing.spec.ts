@@ -71,6 +71,23 @@ describe('Authenticated route entry', () => {
     expect(router.url).toBe('/matches');
   });
 
+  it('routes restored mentors to My Mentee from login and other role routes', async () => {
+    signedInUser = { uid: 'mentor' } as User;
+    auth.getRole.and.resolveTo('mentor');
+    const harness = await RouterTestingHarness.create('/login');
+    for (const path of ['/login', '/matches', '/admin', '/my-mentee']) {
+      await harness.navigateByUrl(path);
+      expect(router.url).toBe('/my-mentee');
+    }
+  });
+
+  it('redirects non-mentors away from My Mentee', async () => {
+    signedInUser = { uid: 'mentee' } as User;
+    auth.getRole.and.resolveTo('mentee');
+    await RouterTestingHarness.create('/my-mentee');
+    expect(router.url).toBe('/matches');
+  });
+
   it('does not activate the administrator route if the role is unknown', async () => {
     signedInUser = { uid: 'unknown-role' } as User;
     auth.getRole.and.resolveTo(null);

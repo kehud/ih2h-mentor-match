@@ -28,6 +28,27 @@ Support mentors and mentees after matching. Capture useful signals through light
 | F-014 | Weekly Digest | Summarize relevant relationship activity and next steps for approved recipients. |
 | F-015 | Continuous Learning | Use reviewed outcome patterns to propose improvements to the program. |
 
+### Mentor Portal MVP Phase 1
+
+Give staff a cohort-scoped view of mentees, mentors, and saved selections
+within the existing admin dashboard (F-001 and F-007). Phase 1 displays saved
+selections as Selected and prepares labels for future verified Pending
+Invitation, Invited, and Connected records.
+
+### Mentor Portal MVP Phase 2
+
+Give bound mentor accounts access to a bilingual My Mentee page with an
+approved profile scoped to the current assignment. The profile can include reviewed
+background, goals, interests, match context, and contact actions. Record portal access as
+the Connected signal.
+
+### Mentor Portal MVP Phase 3
+
+Allow authorized operators to approve invitations from the local admin UI
+and deliver them through the local Gmail workflow. Require the current
+assignment. Reuse the existing approved profile or populate the account name on
+confirmation. Track successful delivery and follow-up per assignment.
+
 ## Product constraints
 
 - Keep routine reporting short. Let either participant report a meeting and count a shared meeting only once, even when both participants report it.

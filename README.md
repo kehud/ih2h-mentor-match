@@ -58,6 +58,124 @@ Angular CLI does not come with an end-to-end testing framework by default. You c
 
 For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
 
+## Admin dashboard
+
+The admin dashboard has Mentees, Mentors, and Relationships tabs. The shared
+cohort selector includes **All cohorts** and **Unspecified**. Unspecified
+covers mentee profiles with a missing or blank cohort. Summary buttons filter
+the current tab. The tables show dates as DD/MM/YYYY. **Details** opens
+contact information, full timestamps, and secondary fields for the selected
+record. **View Top 3** opens the mentee’s recommendations and match controls.
+Relationships shows recorded assignments and lifecycle status.
+
+For a specific cohort, Mentors includes mentors linked to its mentees by a
+current match, assignment, or selection. Availability reflects the mentor's
+assignment across all cohorts. Relationships shows current saved mentee
+selections, most recent first, including older selections with missing match
+or mentor details. A saved selection supports **Selected**. **Pending Invitation** and **Invited** use recorded approval and delivery
+states. **Connected** uses the Phase 2 portal access event.
+
+The Excel workbook keeps the Mentees, Mentors, and Recent Selections sheets.
+Mentees and Mentors reflect their current cohort, search, and status filters.
+Recent Selections contains the five latest selections across cohorts. Tabs,
+filters, and expanded details reuse the dashboard snapshot. Use **Refresh**
+to load current data from Firestore.
+
+## Mentor Portal Phase 2
+
+Mentors sign in through the existing login and land on **My Mentee**. The
+page supports English and Hebrew. The portal uses Firebase Auth and checks
+the binding and live assignment in Firestore rules on every protected
+operation.
+
+For eventual provisioning by a trusted operator, use a dedicated Auth UID.
+Set `users/{uid}` to role `mentor` with its `mentorKey`, and create
+`mentorBindings/{mentorKey}` with that same `uid`. The portal requires both
+sides of the binding. A binding change should remove the old association.
+
+Confirming the invitation reuses the existing approved
+`mentorSharedProfiles/{mentorKey}` document for the current assignment. If
+there is no profile for that assignment, the app automatically creates one
+with the mentee’s existing first and last name. The profile is tied to the
+mentee UID and exact assignment timestamp. The portal shows approved
+background, goals, interests, match context, and contact details when they
+exist. Blank fields are hidden. Email and WhatsApp actions use only the
+already-approved contact fields. The flow does not read or copy raw intake,
+private match explanations, or the mentee’s login email. Reassignment needs
+a fresh assignment timestamp. Removing the assignment or its approved
+profile revokes access.
+
+The first successful approved profile view in each portal visit records
+server timestamps on the mentor user and current assignment. The assignment
+marker includes the mentee UID and exact assignment timestamp. Admin
+Relationships shows **Connected** when that marker matches the current
+assignment and the saved selection belongs to the same mentee. Connected
+records portal access rather than contact or a meeting.
+
+## Mentor Portal Phase 3
+
+**Approve Invitation** appears in Relationships on loopback hosts for signed-in
+admins whose `users/{uid}` document has `role: 'admin'` and Boolean
+`canApproveInvitations: true`. Use the Firebase Console or trusted Admin SDK
+to set the field on the existing admin user. Missing or false permission
+denies approval, and the delivery worker checks it again before sending.
+Firestore rules block clients from modifying role or permission and enforce
+the current assignment, saved selection, approved shared profile, and mentor
+recipient. The loopback restriction applies to the UI. Firestore rules cannot
+authenticate the browser's host.
+
+Choose **Approve Invitation**, confirm the mentor, recipient email, and
+mentee, then copy the invitation ID. After a successful send, use
+**Resend Invitation** to explicitly queue a new job for the same assignment
+and recipient while the mentor is still unconnected. Approval and delivery
+both check for a connection. Run the same worker command with the new ID. The worker
+generates a fresh setup link for the existing bound account without
+changing its password. The dashboard shows the last successful send date
+and flags unconnected mentors seven days after the first successful send.
+This is a follow-up indicator and does not indicate link expiration.
+
+Queueing an invitation does not provision an account or send mail. Run the local worker from the
+repository root. It uses the existing Firebase Admin credentials and Gmail
+Desktop OAuth configuration in `private/gmail/credentials.json`. The sender
+must be authorized for the Gmail mailbox. The branded message links to the
+existing password-setup route on the hosted app, which needs the mentor role
+and My Mentee route available before real invitations go out.
+
+```sh
+# Read-only status and recipient check for the configured live project
+node scripts/mentor-invitations.mjs --live --invitation INVITATION_ID
+
+# Provision or reuse a compatible mentor account and send via Gmail
+node scripts/mentor-invitations.mjs --live --send --invitation INVITATION_ID --from SENDER_EMAIL
+
+# Reconcile a verified delivery or a verified non-delivery
+node scripts/mentor-invitations.mjs --live --invitation INVITATION_ID --reconcile delivered
+node scripts/mentor-invitations.mjs --live --invitation INVITATION_ID --reconcile not-delivered
+```
+
+Preview the invitation with sample names and a placeholder password link.
+This command writes HTML only and does not connect to Firebase or Gmail.
+
+```sh
+node scripts/preview-mentor-invitation.mjs > /tmp/mentor-invitation.html
+```
+
+Use the same ID for retries after confirmed failures. A resend after successful delivery has a new ID. The worker checks the approval again before
+dispatch, accepts only a compatible bound mentor account, and leaves
+conflicting accounts intact. It records approval and delivery timestamps
+and uses a durable dispatch state to prevent automatic resends after an
+ambiguous Gmail response or process exit. For `sending` or `uncertain`,
+confirm the original worker has stopped and allow at least ten minutes.
+Inspect the sender's Sent mailbox by the recorded Message-ID. Reconcile only
+after establishing the outcome. Reconcile as `not-delivered` before
+retrying a confirmed non-delivery. Refresh Relationships to see the latest
+delivery state. Connected takes precedence when the current assignment has
+a verified portal access event.
+
+Regression coverage lives in `scripts/test-mentor-portal.rules.mjs` and
+`scripts/mentor-invitations.test.mjs`. The worker unit cases inject Auth,
+Firestore, and email doubles. Firebase rules cases require local emulators.
+
 ## Match removal tests
 
 Run the browser tests with `npm test -- --watch=false --browsers=ChromeHeadless`.

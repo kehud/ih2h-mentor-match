@@ -63,7 +63,8 @@ describe('Admin cohorts', () => {
     component.searchTerm = '';
     component.setFilter('all');
     expect(component.filteredRows.map(row => row.id)).toEqual(['legacy']);
-    expect(component.formatCreatedAt(undefined)).toBe('—');
+    expect(component.formatDate(undefined)).toBe('—');
+    expect(component.formatDate(new Date(2026, 3, 5, 16, 30))).toBe('05/04/2026');
   });
 
   it('exports the same filtered and sorted rows with cohort and date columns', async () => {
@@ -88,7 +89,151 @@ describe('Admin cohorts', () => {
     expect(Math.abs((rows[0][9] as Date).getTime() - later.toMillis())).toBeLessThanOrEqual(1000);
   });
 
-  it('renders Hebrew controls and contains horizontal scrolling at a 360px viewport', async () => {
+  it('shares the cohort between keyboard-accessible tabs and filters verified relationship records', async () => {
+    const mentor = {
+      id: 'mentor-one', mentorFullName: 'Mentor One', mentorEmail: 'mentor@example.test',
+      assignmentStatus: 'assigned' as const, assignedMenteeUid: 'andrew',
+      assignedMenteeName: 'andrew', assignedMenteeEmail: 'andrew@example.test',
+      activeMatchCount: 1, activeMatchCountsByCohort: new Map([[null, 1]])
+    };
+    const getDashboard = spyOn(TestBed.inject(AdminService), 'getDashboard').and.resolveTo({
+      ...dashboard,
+      mentorRows: [mentor],
+      rows: [
+        { ...dashboard.rows[0], selectedMentorKey: 'mentor-one', mentorName: mentor.mentorFullName, mentorEmail: mentor.mentorEmail },
+        ...dashboard.rows.slice(1, 3),
+        { ...dashboard.rows[3], selectionStatus: 'selected', selectedMentorKey: 'legacy-mentor' }
+      ]
+    });
+    const fixture = TestBed.createComponent(AdminComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const page = fixture.nativeElement as HTMLElement;
+    const cohort = page.querySelector<HTMLSelectElement>('#mentee-cohort')!;
+    cohort.selectedIndex = 1;
+    cohort.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    const mentees = page.querySelector<HTMLButtonElement>('#admin-tab-mentees')!;
+    const mentors = page.querySelector<HTMLButtonElement>('#admin-tab-mentors')!;
+    const relationships = page.querySelector<HTMLButtonElement>('#admin-tab-relationships')!;
+    mentees.focus();
+    mentees.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(mentors);
+    expect(mentors.getAttribute('aria-selected')).toBe('true');
+    expect(page.querySelector('#admin-panel-mentors tbody')?.textContent).toContain('Mentor One');
+    expect(fixture.componentInstance.filteredMentorRows[0].assignmentStatus).toBe('assigned');
+
+    relationships.click();
+    fixture.detectChanges();
+    const panel = page.querySelector('#admin-panel-relationships')!;
+    expect(cohort.selectedOptions[0].textContent).toBe('Pilot');
+    expect(panel.querySelectorAll('tbody tr').length).toBe(1);
+    expect(panel.querySelector('tbody tr')?.textContent).toContain('Mentor One');
+    panel.querySelector<HTMLButtonElement>('tbody button')!.click();
+    fixture.detectChanges();
+    const detail = page.querySelector<HTMLDialogElement>('.record-dialog')!;
+    expect(detail.open).toBeTrue();
+    expect(detail.textContent).toContain('mentor@example.test');
+    expect(panel.querySelector('tbody')?.textContent).not.toContain('mentor@example.test');
+    detail.close();
+    await fixture.whenStable();
+    expect(fixture.componentInstance.relationshipCounters)
+      .toEqual({ all: 1, selected: 1, pendingInvitation: 0, invited: 0, connected: 0 });
+
+    const buttons = Array.from(panel.querySelectorAll<HTMLButtonElement>('.summary-card'));
+    const invited = buttons.find(button => button.querySelector('span')?.textContent === 'Invited')!;
+    invited.click();
+    fixture.detectChanges();
+    expect(invited.getAttribute('aria-pressed')).toBe('true');
+    expect(panel.querySelectorAll('tbody tr').length).toBe(0);
+    buttons[0].click();
+
+    cohort.selectedIndex = 2;
+    cohort.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(panel.querySelector('tbody tr')?.textContent).toContain('legacy');
+    panel.querySelector<HTMLButtonElement>('tbody button')!.click();
+    fixture.detectChanges();
+    expect(detail.textContent).toContain('legacy-mentor');
+    detail.close();
+    expect(getDashboard).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps Details and hides the resend action after the mentor connects', async () => {
+    const fixture = TestBed.createComponent(AdminComponent);
+    const component = fixture.componentInstance;
+    const mentor = {
+      id: 'mentor-one', mentorFullName: 'Mentor One', mentorEmail: 'mentor@example.test',
+      assignmentStatus: 'assigned' as const, assignedMenteeUid: 'anna',
+      assignedMenteeName: 'anna', assignedMenteeEmail: 'anna@example.test',
+      activeMatchCount: 1, activeMatchCountsByCohort: new Map(),
+      invitationState: 'sent' as const, invitationId: 'sent-invitation', invitedAt: earlier,
+      connectedMenteeUid: undefined as string | undefined
+    };
+    spyOn(TestBed.inject(AdminService), 'getDashboard').and.resolveTo({
+      ...dashboard, mentorRows: [mentor],
+      rows: [mentee('anna', {
+        selectionStatus: 'selected', selectedMentorKey: mentor.id, assignedMentorKeys: [mentor.id],
+        mentorName: mentor.mentorFullName, mentorEmail: mentor.mentorEmail
+      })]
+    });
+    component.activeView = 'relationships';
+    component.canApprove = true;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const actions = fixture.nativeElement.querySelector('#admin-panel-relationships tbody td:last-child') as HTMLElement;
+    expect(actions.textContent).toContain('Resend Invitation');
+    mentor.connectedMenteeUid = 'anna';
+    fixture.detectChanges();
+    expect(actions.textContent).not.toContain('Resend Invitation');
+    expect(actions.textContent).toContain('Details');
+  });
+
+  it('opens the clicked mentee’s recommendations and match reason in native dialogs', async () => {
+    const service = TestBed.inject(AdminService);
+    const getTopMatches = jasmine.createSpy('getTopMatches').and.callFake(async (uid: string) => ({
+      topMatches: Array.from({ length: 4 }, (_, index) => ({
+        id: `${uid}-${index}`, mentorKey: `mentor-${index}`, rank: index + 1,
+        mentorFullName: `Recommendation for ${uid}`, mentorEmail: null,
+        matchScore: 90, decision: 'pending', isSelected: false, isUnavailable: false
+      })),
+      matchDetailsById: new Map([[`${uid}-0`, { reasons: ['Shared goals'], matchedAreas: [] }]])
+    }));
+    service.getTopMatches = getTopMatches;
+    const fixture = TestBed.createComponent(AdminComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const page = fixture.nativeElement as HTMLElement;
+    const open = page.querySelector<HTMLButtonElement>('button[aria-label="View Top 3 for anna"]')!;
+    const dialog = page.querySelector<HTMLDialogElement>('.top-matches-dialog')!;
+    open.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(getTopMatches).toHaveBeenCalledOnceWith('anna', dashboard.mentorRows);
+    expect(dialog.open).toBeTrue();
+    expect(dialog.querySelector('h2')?.textContent).toContain('anna');
+    expect(dialog.querySelectorAll('tbody tr').length).toBe(3);
+    dialog.querySelector<HTMLButtonElement>('.additional-matches')!.click();
+    fixture.detectChanges();
+    expect(dialog.querySelectorAll('tbody tr').length).toBe(4);
+
+    dialog.querySelector<HTMLButtonElement>('.match-reason-button')!.click();
+    fixture.detectChanges();
+    const reason = page.querySelector<HTMLDialogElement>('.match-reason-modal')!;
+    expect(reason.open).toBeTrue();
+    expect(reason.textContent).toContain('Shared goals');
+    reason.close();
+    dialog.close();
+  });
+
+  it('renders Hebrew controls and keeps mentee table scrolling inside a 360px viewport', async () => {
     const language = TestBed.inject(LanguageService);
     const original = language.language();
     const fixture = TestBed.createComponent(AdminComponent);

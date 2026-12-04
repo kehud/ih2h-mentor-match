@@ -1,81 +1,37 @@
 <main class="matches-page">
   <div class="matches-content" [class.is-loading]="isMatchesLoading || isLoggingOut">
-  <header class="topbar">
-    <a class="brand" routerLink="/matches" aria-label="MentorMatch home">
-      <img class="brand-mark" src="assets/ih2h-logo.png" alt="">
-      <span>
-        <strong class="desktop-brand-name">MentorMatch</strong>
-        <strong class="mobile-brand-name">Mentor Program</strong>
-        <small class="desktop-brand-subtitle">Built for those who serve</small>
-        <small class="mobile-brand-subtitle">Israel Heart 2 Heart</small>
-      </span>
-    </a>
-    <button class="logout-button" type="button" [disabled]="isLoggingOut" (click)="logout()">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 7l5 5-5 5M19 12H8M11 4H5a2 2 0 00-2 2v12a2 2 0 002 2h6"/></svg>
-      {{ languageService.t('logout') }}
-    </button>
-  </header>
+  <header class="topbar" appPortalHeader home="/matches" [loggingOut]="isLoggingOut" (signOutRequested)="logout()"></header>
 
   @if (viewState$ | async; as viewState) {
     @if (viewState.mentee?.selectedMentorKey) {
-      <section class="my-mentor" aria-labelledby="my-mentor-title">
-        <h1 id="my-mentor-title" #myMentorTitle tabindex="-1">{{ languageService.t('myMentor') }}</h1>
+      <section class="my-mentor" appSelectedProfileLayout #myMentorLayout titleId="my-mentor-title"
+        [title]="languageService.t('myMentor')" [hasProfile]="!!viewState.selectedMatch" [focusableTitle]="true">
         @if (viewState.selectedMatch; as mentor) {
-          <article class="my-mentor-card" aria-labelledby="selected-mentor-name">
-            <header class="my-mentor-header">
-              <p>{{ languageService.t('yourSelectedMentor') }}</p>
-              <h2 id="selected-mentor-name"><bdi>{{ mentor.mentorDisplayName }}</bdi></h2>
-            </header>
-            <div class="my-mentor-body">
-              <ng-container [ngTemplateOutlet]="mentorOverview" [ngTemplateOutletContext]="{ $implicit: mentor }" />
-              @let areas = getConnectionAreas(mentor);
-              @let reasons = getLocalizedArray(mentor.reasons);
-              @if (areas.length) {
-                <section class="mentor-connections">
-                  <h3 class="mentor-section-label">{{ languageService.t('areasOfConnection') }}</h3>
-                  <div class="area-pills">
-                    @for (area of areas.slice(0, 3); track $index) {
-                      <span>{{ area }}</span>
-                    }
-                  </div>
-                </section>
+          @let reasons = getLocalizedArray(mentor.reasons);
+          <article appPortalProfile headingId="selected-mentor-name"
+            [label]="languageService.t('yourSelectedMentor')" [name]="mentor.mentorDisplayName"
+            [connections]="getConnectionAreas(mentor)" [hasDetails]="!!reasons.length">
+            <ng-container [ngTemplateOutlet]="mentorOverview" [ngTemplateOutletContext]="{ $implicit: mentor }" />
+            <ng-container ngProjectAs="[portalProfileDetails]">
+              @if (reasons.length) {
+                <h3 class="mentor-section-label">{{ languageService.t('whyGoodFit') }}</h3>
+                <ul class="profile-reasons">
+                  @for (reason of reasons; track $index) {
+                    <li>{{ reason }}</li>
+                  }
+                </ul>
               }
-              @if (reasons.length || areas.length > 3) {
-                <details class="my-mentor-profile">
-                  <summary>
-                    <span class="profile-expand-label">{{ languageService.t('viewFullProfile') }}</span>
-                    <span class="profile-collapse-label">{{ languageService.t('showLess') }}</span>
-                  </summary>
-                  <div class="my-mentor-extra">
-                    @if (areas.length > 3) {
-                      <div class="area-pills">
-                        @for (area of areas.slice(3); track $index) {
-                          <span>{{ area }}</span>
-                        }
-                      </div>
-                    }
-                    @if (reasons.length) {
-                      <h3 class="mentor-section-label">{{ languageService.t('whyGoodFit') }}</h3>
-                      <ul>
-                        @for (reason of reasons; track $index) {
-                          <li>{{ reason }}</li>
-                        }
-                      </ul>
-                    }
-                  </div>
-                </details>
-              }
-            </div>
+            </ng-container>
           </article>
-        } @else {
-          <div class="my-mentor-card my-mentor-body">
-            <p class="mentor-bio">{{ languageService.t('selectedMentorProfileUnavailable') }}</p>
-            <button class="matches-retry" type="button" (click)="retryMatches()">{{ languageService.t('tryAgain') }}</button>
-          </div>
         }
-        <section class="my-mentor-next" aria-labelledby="my-mentor-next-title">
-          <h2 id="my-mentor-next-title">{{ languageService.t('mentorNextHeading') }}</h2>
-          <p>{{ languageService.t('selectionNextSteps') }} {{ languageService.t('selectionNoAction') }}</p>
+        <ng-container ngProjectAs="[portalFallback]">
+          <p class="mentor-bio">{{ languageService.t('selectedMentorProfileUnavailable') }}</p>
+          <button class="matches-retry" type="button" (click)="retryMatches()">{{ languageService.t('tryAgain') }}</button>
+        </ng-container>
+        <section portalAfter class="my-mentor-next" aria-labelledby="my-mentor-next-title">
+          @let next = nextSteps[viewState.relationshipStatus];
+          <h2 id="my-mentor-next-title">{{ languageService.t(next.heading) }}</h2>
+          <p role="status">{{ languageService.t(next.message) }}</p>
         </section>
       </section>
     } @else if (isFinalSelectionLocked(viewState.mentee)) {

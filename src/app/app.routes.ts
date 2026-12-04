@@ -2,6 +2,7 @@ import { Routes } from '@angular/router';
 
 import { authGuard } from './guards/auth.guard';
 import { adminGuard } from './guards/admin.guard';
+import { mentorGuard } from './guards/mentor.guard';
 import { guestGuard } from './guards/guest.guard';
 
 export const routes: Routes = [
@@ -41,6 +42,11 @@ export const routes: Routes = [
     loadComponent: () =>
       import('./pages/admin/admin.component')
         .then(m => m.AdminComponent)
+  },
+  {
+    path: 'my-mentee',
+    canActivate: [mentorGuard],
+    loadComponent: () => import('./pages/my-mentee/my-mentee.component').then(m => m.MyMenteeComponent)
   },
   {
     path: '**',

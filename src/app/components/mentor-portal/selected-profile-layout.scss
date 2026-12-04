@@ -1,0 +1,12 @@
+:host {
+  display: block;
+  max-width: 680px;
+  margin: clamp(18px, 5vw, 42px) auto 24px;
+}
+
+h1 {
+  margin: 0 0 16px;
+  font-size: clamp(24px, 5vw, 34px);
+}
+
+.fallback-card { padding: clamp(18px, 4vw, 28px); }

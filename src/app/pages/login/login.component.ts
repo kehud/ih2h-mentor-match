@@ -3,6 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { Firestore, doc, runTransaction, serverTimestamp } from '@angular/fire/firestore';
 
+import { homeForRole } from '../../models/app-user.model';
 import { AuthService } from '../../services/auth.service';
 import { LanguageService } from '../../services/language.service';
 
@@ -49,7 +50,7 @@ export class LoginComponent {
       signedIn = true;
       const role = await this.recordLogin(user.uid);
       await this.waitForBrandedTransition();
-      await this.router.navigateByUrl(role === 'admin' ? '/admin' : '/matches');
+      await this.router.navigateByUrl(homeForRole(role));
     } catch (error: any) {
       if (signedIn) await this.authService.logout().catch(() => {});
 
@@ -95,7 +96,7 @@ export class LoginComponent {
       return snapshot.get('role');
     });
 
-    if (role === 'admin' || role === 'mentee') {
+    if (role === 'admin' || role === 'mentee' || role === 'mentor') {
       this.authService.rememberRole(uid, role);
     }
     return role;

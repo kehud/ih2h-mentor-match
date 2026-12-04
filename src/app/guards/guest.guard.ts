@@ -1,5 +1,6 @@
 import { inject } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
+import { homeForRole } from '../models/app-user.model';
 import { AuthService } from '../services/auth.service';
 
 export const guestGuard: CanActivateFn = async () => {
@@ -16,5 +17,5 @@ export const guestGuard: CanActivateFn = async () => {
     return true;
   }
 
-  return router.createUrlTree([role === 'admin' ? '/admin' : '/matches']);
+  return router.parseUrl(homeForRole(role));
 };

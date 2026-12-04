@@ -1,0 +1,47 @@
+@use './portal-text';
+
+.my-mentor-header, .my-mentor-body {
+  padding: clamp(18px, 4vw, 28px);
+}
+
+.my-mentor-header {
+  border-block-end: 1px solid #dbe8e0;
+  background: #edf5f0;
+}
+
+.my-mentor-header p {
+  margin: 0 0 6px;
+  color: #165b40;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.my-mentor-header h2 {
+  margin: 0;
+  font-size: clamp(28px, 6vw, 40px);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+
+.mentor-connections, .my-mentor-profile { margin-block-start: 18px; }
+.my-mentor-profile {
+  border-block-start: 1px solid #dce2e8;
+}
+
+.my-mentor-profile summary {
+  padding-block: 12px 0;
+  color: #084ba8;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.my-mentor-profile[open] .profile-expand-label,
+.my-mentor-profile:not([open]) .profile-collapse-label { display: none; }
+
+.my-mentor-extra {
+  display: grid;
+  gap: 8px;
+  margin-block-start: 12px;
+}
+

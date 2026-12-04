@@ -1,6 +1,6 @@
 import { AfterViewInit, Component, DestroyRef, Directive, ElementRef, inject, viewChild } from '@angular/core';
 import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
-import { Router, RouterLink } from '@angular/router';
+import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   BehaviorSubject,
@@ -14,6 +14,7 @@ import {
 } from 'rxjs';
 
 import { Match } from '../../models/match.model';
+import type { RelationshipStatus } from '../../models/relationship-status.model';
 import type { LegacyLocalizedField } from '../../models/match.model';
 import { Mentee } from '../../models/mentee.model';
 import {
@@ -25,6 +26,11 @@ import {
 import { MenteeService } from '../../services/mentee.service';
 import { AuthService } from '../../services/auth.service';
 import { LanguageService } from '../../services/language.service';
+import { PortalHeaderComponent } from '../../components/mentor-portal/portal-header';
+import { PortalProfileComponent } from '../../components/mentor-portal/portal-profile';
+import { SelectedProfileLayoutComponent } from '../../components/mentor-portal/selected-profile-layout';
+
+const beginningNextSteps = { heading: 'mentorJourneyHeading', message: 'mentorJourneyMessage' } as const;
 
 @Directive({ selector: 'dialog[appMentorModal]' })
 class MentorModalDirective implements AfterViewInit {
@@ -38,9 +44,9 @@ class MentorModalDirective implements AfterViewInit {
 @Component({
   selector: 'app-matches',
   standalone: true,
-  imports: [AsyncPipe, NgTemplateOutlet, RouterLink, MentorModalDirective],
+  imports: [AsyncPipe, NgTemplateOutlet, PortalHeaderComponent, PortalProfileComponent, SelectedProfileLayoutComponent, MentorModalDirective],
   templateUrl: './matches.component.html',
-  styleUrls: ['./matches.component.scss', './my-mentor.scss']
+  styleUrls: ['../../components/mentor-portal/portal-page.scss', '../../components/mentor-portal/portal-tags.scss', './matches.component.scss', './my-mentor.scss']
 })
 export class MatchesComponent {
   private readonly matchesService = inject(MatchesService);
@@ -50,7 +56,7 @@ export class MatchesComponent {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly refreshMatches$ = new BehaviorSubject<void>(undefined);
-  private readonly myMentorTitle = viewChild<ElementRef<HTMLHeadingElement>>('myMentorTitle');
+  private readonly myMentorLayout = viewChild<SelectedProfileLayoutComponent>('myMentorLayout');
 
   readonly matchesState$ = this.refreshMatches$.pipe(
     switchMap(() => this.matchesService.getMyMatches().pipe(
@@ -81,8 +87,14 @@ export class MatchesComponent {
       }
     })
   );
+  readonly nextSteps = {
+    selected: beginningNextSteps,
+    pendingInvitation: beginningNextSteps,
+    invited: { heading: 'mentorInvitationHeading', message: 'mentorInvitationMessage' },
+    connected: { heading: 'mentorConnectionHeading', message: 'mentorConnectionMessage' }
+  } as const satisfies Record<RelationshipStatus, { heading: string; message: string }>;
   readonly viewState$ = combineLatest([this.matchesState$, this.menteeSession$]).pipe(
-    map(([{ matches, hasError }, { signedIn, mentee }]) => {
+    map(([{ matches, hasError }, { signedIn, mentee, relationshipStatus }]) => {
       if (!signedIn) {
         return null;
       }
@@ -91,7 +103,7 @@ export class MatchesComponent {
         ? matches.find(match => match.id === mentee?.selectedMatchId && match.mentorKey === mentorKey)
           ?? matches.find(match => match.mentorKey === mentorKey)
         : undefined;
-      return { matches: mentorKey ? [] : matches.slice(0, 3), hasError, mentee, selectedMatch };
+      return { matches: mentorKey ? [] : matches.slice(0, 3), hasError, mentee, selectedMatch, relationshipStatus };
     }),
     shareReplay({ bufferSize: 1, refCount: true })
   );
@@ -409,7 +421,7 @@ export class MatchesComponent {
   closeSelectionSuccess(dialog: HTMLDialogElement): void {
     dialog.close();
     this.showSelectionSuccess = false;
-    this.myMentorTitle()?.nativeElement.focus();
+    this.myMentorLayout()?.focusTitle();
   }
 
   confirmMentorSelection(): void {

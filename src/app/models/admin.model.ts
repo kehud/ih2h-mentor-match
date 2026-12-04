@@ -1,14 +1,18 @@
 import { Mentee } from './mentee.model';
 import type { Match } from './match.model';
+import type { InvitationSummary, RelationshipStatus } from './relationship-status.model';
 
 export interface AdminMentee extends Mentee {
   id: string;
 }
 
-export interface MentorAssignment {
+export interface MentorAssignment extends InvitationSummary {
   id: string;
   menteeUid: string;
   assignedAt?: unknown;
+  portalAssignmentAt?: unknown;
+  portalMenteeUid?: string;
+  firstPortalAccessAt?: unknown;
 }
 
 export interface AdminMentor {
@@ -38,13 +42,28 @@ export interface AdminTopMatch {
   isUnavailable: boolean;
 }
 
-export interface AdminMentorRow extends AdminMentor {
+export interface AdminMentorRow extends AdminMentor, InvitationSummary {
   activeMatchCount: number;
+  activeMatchCountsByCohort: Map<string | null, number>;
   assignmentStatus: 'available' | 'assigned';
   assignedMenteeUid: string | null;
+  connectedMenteeUid?: string;
   assignedMenteeName: string | null;
   assignedMenteeEmail: string | null;
   assignedAt?: unknown;
+}
+
+export const RELATIONSHIP_STATUSES = {
+  selected: 'Selected',
+  pendingInvitation: 'Pending Invitation',
+  invited: 'Invited',
+  connected: 'Connected'
+} as const satisfies Record<RelationshipStatus, string>;
+
+export interface AdminRelationshipRow extends InvitationSummary {
+  mentee: AdminMenteeRow;
+  mentorKey: string;
+  status: RelationshipStatus;
 }
 
 export interface AdminDashboard {

@@ -1,5 +1,5 @@
 import { DOCUMENT, Location } from '@angular/common';
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
@@ -38,6 +38,7 @@ export class PasswordSetupComponent implements OnInit {
   readonly busy = signal(false);
   readonly issue = signal<'passwordSaveFailed' | 'passwordPolicyRejected' | 'recoveryRequestFailed' | null>(null);
   readonly loginHandoffIssue = signal(false);
+  readonly redirecting = signal(false);
   readonly loginHref = this.location.prepareExternalUrl('/login');
   email = '';
   password = '';
@@ -45,6 +46,12 @@ export class PasswordSetupComponent implements OnInit {
   visible = false;
 
   private action: ReturnType<typeof readPasswordAction> = null;
+  private handoffTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly destroyRef = inject(DestroyRef);
+
+  constructor() {
+    this.destroyRef.onDestroy(() => clearTimeout(this.handoffTimer));
+  }
 
   async ngOnInit(): Promise<void> {
     if (this.route.snapshot.data['requestPassword']) {
@@ -103,18 +110,31 @@ export class PasswordSetupComponent implements OnInit {
       this.busy.set(false);
     }
 
+    if (this.destroyRef.destroyed) return;
     this.action = null;
     this.password = '';
     this.confirm = '';
     this.state.set('complete');
     const completion = { passwordSetupComplete: true };
     this.rememberCompletedSetup(completion);
-    if (await this.signOutForLogin()) {
-      const navigated = await this.router.navigateByUrl('/login', { replaceUrl: true, state: completion }).catch(() => false);
-      if (!navigated) {
-        // The router can restore its previous history state after a failed navigation.
-        this.rememberCompletedSetup(completion);
+    this.redirecting.set(true);
+    this.handoffTimer = setTimeout(() => {
+      this.handoffTimer = undefined;
+      void this.completeLoginHandoff(completion);
+    }, 3000);
+  }
+
+  private async completeLoginHandoff(completion: { passwordSetupComplete: boolean }): Promise<void> {
+    try {
+      if (await this.signOutForLogin() && !this.destroyRef.destroyed) {
+        const navigated = await this.router.navigateByUrl('/login', { replaceUrl: true, state: completion }).catch(() => false);
+        if (!navigated && !this.destroyRef.destroyed) {
+          // The router can restore its previous history state after a failed navigation.
+          this.rememberCompletedSetup(completion);
+        }
       }
+    } finally {
+      this.redirecting.set(false);
     }
   }
 
@@ -139,8 +159,12 @@ export class PasswordSetupComponent implements OnInit {
   }
 
   async followLoginLink(event: MouseEvent): Promise<void> {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    clearTimeout(this.handoffTimer);
+    this.handoffTimer = undefined;
+    this.redirecting.set(false);
     // Use normal browser navigation unless an active session needs signing out.
-    if (!this.auth.currentUser || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (!this.auth.currentUser) return;
     event.preventDefault();
     if (await this.signOutForLogin()) {
       this.document.defaultView?.location.assign(this.loginHref);

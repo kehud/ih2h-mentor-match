@@ -1,0 +1,6 @@
+.area-pills { display: flex; flex-wrap: wrap; gap: 11px 14px; padding-top: 6px; }
+.area-pills span { padding: 10px 19px; border-radius: 22px; color: #165b40; background: linear-gradient(105deg, #edf5f0, #e0ece5); font-size: 13px; font-weight: 600; }
+
+@media (max-width: 720px) {
+  .area-pills { gap: 10px; }
+}

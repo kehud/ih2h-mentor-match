@@ -52,10 +52,10 @@ test('first observed login is set together with last login and stays immutable',
   assert.ok(repeat.lastLoginAt.toMillis() >= first.lastLoginAt.toMillis());
 });
 
-function select(db, fields) {
+function select(db, fields, references = {}) {
   const timestamp = serverTimestamp();
   const batch = writeBatch(db);
-  batch.set(doc(db, 'mentorAssignments/mentor'), { menteeUid: 'mentee', assignedAt: timestamp });
+  batch.set(doc(db, 'mentorAssignments/mentor'), { menteeUid: 'mentee', assignedAt: timestamp, ...references });
   batch.update(doc(db, 'mentees/mentee'), {
     selectedMatchId: 'match', selectedMentorKey: 'mentor', selectedMentorRank: 1,
     selectedAt: timestamp, ...fields
@@ -102,3 +102,19 @@ for (const actor of ['admin', 'mentee']) {
     assert.ok(repeat.createdAt.isEqual(historical));
   });
 }
+
+
+test('an additive assignment cannot forge its match ID or mentor UID', async () => {
+  await environment.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'matches/match'), { menteeUid: 'mentee', mentorUid: 'bound-mentor' });
+    batch.set(doc(db, 'mentorBindings/mentor'), { uid: 'bound-mentor' });
+    await batch.commit();
+  });
+  const first = { firstSelectionAt: serverTimestamp() };
+  await assertFails(select(mentee, first, { matchId: 'different-match', mentorUid: 'bound-mentor' }));
+  await assertFails(select(mentee, first, { matchId: 'match', mentorUid: 'forged-uid' }));
+  await assertSucceeds(select(mentee, first, { matchId: 'match', mentorUid: 'bound-mentor' }));
+  await assertSucceeds(clear());
+});

@@ -7,6 +7,8 @@ export interface Match {
   id?: string;
 
   menteeId: string;
+  menteeUid?: string;
+  mentorUid?: string;
   mentorKey: string;
 
   rank: number;
@@ -23,4 +25,9 @@ export interface Match {
   decision: 'pending' | 'liked' | 'passed' | 'selected';
 
   generatedAt: unknown;
+}
+
+
+export function matchBelongsTo(match: Partial<Pick<Match, 'menteeId' | 'menteeUid'>>, uid: string): boolean {
+  return match.menteeId === uid && (match.menteeUid === undefined || match.menteeUid === uid);
 }

@@ -1,16 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHmac, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import XLSX from 'xlsx';
 import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore, Timestamp } from 'firebase-admin/firestore';
+import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 
 import {
-  csvCell, digest, ensurePrivateDirectory, findUser, generatePassword, initializeScriptFirebase,
-  normalizeEmail, privatePath, readAttempt, removeAttempt, syncDirectory, writeExclusive, writeOnce
+  csvCell, digest, ensurePrivateDirectory, findUser, initializeScriptFirebase, mentorKeyForEmail,
+  normalizeEmail, privatePath, provisionAccount, readAttempt, removeAttempt, syncDirectory, validateProvisioningReservation, writeExclusive, writeOnce
 } from './firebase-script-utils.mjs';
 
 const requiredColumns = [
@@ -107,7 +107,7 @@ function readWorksheet(sheet, headers, date1904, secret, prefix, result) {
     try {
       const email = normalizeEmail(row.menteeEmail, 'menteeEmail');
       const mentorEmail = normalizeEmail(row.mentorEmail, 'mentorEmail');
-      const mentorKey = `m_${createHmac('sha256', secret).update(mentorEmail).digest('hex')}`;
+      const mentorKey = mentorKeyForEmail(mentorEmail, secret);
       const rank = Number(row.rank);
       const matchScore = Number(row.matchScore);
       if (!Number.isInteger(rank) || rank < 1 || rank > 5) throw new Error('Invalid rank');
@@ -169,48 +169,6 @@ function readWorksheet(sheet, headers, date1904, secret, prefix, result) {
   }
 }
 
-async function provision(auth, group, file) {
-  let user = await findUser(auth, group.email);
-  let attempt = readAttempt(file);
-  let created = false;
-  if (!user) {
-    if (!attempt) {
-      const proposed = {
-        uid: randomUUID(), name: group.name, email: group.email,
-        cohort: group.cohort, password: generatePassword()
-      };
-      try {
-        writeExclusive(file, JSON.stringify(proposed));
-        attempt = proposed;
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-        attempt = readAttempt(file);
-        if (!attempt) {
-          user = await findUser(auth, group.email);
-          if (user) return { user, created };
-          throw error;
-        }
-      }
-    }
-    try {
-      user = await auth.createUser({
-        uid: attempt.uid, email: group.email, password: attempt.password,
-        ...(attempt.name ? { displayName: attempt.name } : {})
-      });
-      created = true;
-    } catch (error) {
-      // A lost response or a concurrent importer may have completed creation.
-      user = await findUser(auth, group.email);
-      if (!user) throw error;
-    }
-  }
-  if (attempt && user.uid !== attempt.uid) {
-    removeAttempt(file);
-    attempt = undefined;
-  }
-  return { user, created, attempt };
-}
-
 const selectionFields = ['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'];
 
 function matchChanges(count = 0) {
@@ -226,10 +184,12 @@ async function importMentee(db, group, user, dryRun) {
   const menteeRef = db.doc(`mentees/${uid}`);
   const matches = db.collection('matches');
   return db.runTransaction(async transaction => {
-    const [role, mentee, existing, assignments] = await Promise.all([
+    const [role, mentee, existing, assignments, canonical, uidMatches] = await Promise.all([
       transaction.get(userRef), transaction.get(menteeRef),
       transaction.get(matches.where('menteeId', '==', uid)),
-      transaction.get(db.collection('mentorAssignments').where('menteeUid', '==', uid))
+      transaction.get(db.collection('mentorAssignments').where('menteeUid', '==', uid)),
+      transaction.get(db.doc(`menteeProfiles/${uid}`)),
+      transaction.get(matches.where('menteeUid', '==', uid))
     ]);
     const changes = matchChanges();
     const conflicts = [];
@@ -242,6 +202,15 @@ async function importMentee(db, group, user, dryRun) {
       return { changes, conflicts };
     }
 
+    if (!assignments.empty || selectionFields.some(field => mentee.get(field) !== undefined)
+        || existing.docs.some(doc => doc.get('decision') === 'selected')) {
+      return { changes, conflicts: [...conflicts, 'V1 skipped a protected selection or assignment'] };
+    }
+    if (canonical.exists || !uidMatches.empty
+        || existing.docs.some(doc => doc.get('menteeUid') !== undefined || doc.get('mentorUid') !== undefined)) {
+      return { changes, conflicts: [...conflicts, 'V1 skipped UID-based records. Use the V2 importer.'] };
+    }
+
     const existingById = new Map(existing.docs.map(doc => [doc.id, doc]));
     const incoming = [...group.rows.values()].map(({ candidate: { match, mentor } }) => {
       const ref = matches.doc(digest(JSON.stringify([uid, match.mentorKey])));
@@ -252,9 +221,6 @@ async function importMentee(db, group, user, dryRun) {
     const mentorDocs = await transaction.getAll(
       ...incoming.map(({ data }) => db.doc(`adminMentors/${data.mentorKey}`))
     );
-    const clearedFields = selectionFields.filter(field => mentee.get(field) !== undefined);
-    changes.resetSelections = Number(clearedFields.length > 0);
-    changes.resetAssignments = assignments.size;
     changes.deletedMatches = existingById.size;
 
     if (!dryRun) {
@@ -266,12 +232,7 @@ async function importMentee(db, group, user, dryRun) {
           createdAt: Timestamp.fromDate(new Date(user.metadata.creationTime)),
           ...(group.cohort ? { cohort: group.cohort } : {})
         });
-      } else if (clearedFields.length) {
-        transaction.update(menteeRef, Object.fromEntries(
-          clearedFields.map(field => [field, FieldValue.delete()])
-        ));
       }
-      for (const doc of assignments.docs) transaction.delete(doc.ref);
       for (const doc of existingById.values()) transaction.delete(doc.ref);
     }
 
@@ -294,7 +255,7 @@ async function importMentee(db, group, user, dryRun) {
   }, { readOnly: dryRun });
 }
 
-function* exportCredentials(output, candidates) {
+export function* exportCredentials(output, candidates) {
   // The manifest fixes a batch's candidates before any UID is claimed. A retry
   // can finish the same batch and publish the same filename after interruption.
   const batch = randomUUID();
@@ -320,9 +281,10 @@ function* exportCredentials(output, candidates) {
       if (!fs.existsSync(csvPath)) {
         const attempts = owned.map(({ pending }) => readAttempt(path.join(output, pending)));
         if (attempts.every((attempt, index) => attempt?.uid === owned[index].uid)) {
-          const rows = attempts.map(attempt =>
-            [attempt.name, attempt.email, attempt.cohort].map(csvCell).join(',')
-          );
+          const rows = attempts.map(attempt => {
+            validateProvisioningReservation(attempt);
+            return [attempt.name ?? '', attempt.email, attempt.cohort ?? ''].map(csvCell).join(',');
+          });
           if (writeOnce(csvPath, ['name,email,cohort', ...rows, ''].join('\r\n'))) {
             yield csvPath;
           }
@@ -371,7 +333,7 @@ export async function runImport({ input, secret, auth, db, output, dryRun = fals
         summary.existingUsers++;
       } else {
         const pending = `pending-${digest(group.email)}.json`;
-        const provisioned = await provision(auth, group, path.join(output, pending));
+        const provisioned = await provisionAccount(auth, group, path.join(output, pending));
         user = provisioned.user;
         if (provisioned.created) summary.createdUsers++;
         else summary.existingUsers++;
@@ -410,6 +372,7 @@ async function main() {
   if (files.length !== 1 || args.some(arg => arg.startsWith('--') && !['--dry-run', '--live'].includes(arg))) {
     throw new Error('Usage: npm run import-matches -- <workbook.xlsx> [--dry-run] [--live]');
   }
+  if (live && !dryRun) throw new Error('V1 live writes are disabled during migration. Use import-v2.');
   if (!secret) throw new Error('MENTOR_KEY_SECRET is required');
   const options = { input: files[0], secret, dryRun };
   const connected = !dryRun || live ||

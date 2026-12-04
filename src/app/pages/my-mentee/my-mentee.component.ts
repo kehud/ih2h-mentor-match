@@ -1,4 +1,4 @@
-import { Component, DestroyRef, NgZone, OnInit, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, NgZone, OnInit, inject, signal } from '@angular/core';
 import { Auth, onAuthStateChanged } from '@angular/fire/auth';
 import {
   Firestore, Timestamp, doc, getDocFromServer, onSnapshot, runTransaction, serverTimestamp
@@ -7,8 +7,10 @@ import { Router } from '@angular/router';
 import { AuthService } from '../../services/auth.service';
 import { LanguageService } from '../../services/language.service';
 
-import { SHARED_PROFILE_SECTIONS, SharedProfileFields, sharedProfileFields } from '../../models/shared-mentee-profile.model';
+import { SHARED_PROFILE_SECTIONS, SharedProfileFields, connectionTags, normalizeSharedEmail, normalizeSharedPhone, sharedProfileFields, sharedSection } from '../../models/shared-mentee-profile.model';
 
+import { PortalContactComponent } from '../../components/mentor-portal/portal-contact';
+import { PortalLoadingOverlayComponent } from '../../components/mentor-portal/portal-loading-overlay';
 import { PortalHeaderComponent } from '../../components/mentor-portal/portal-header';
 import { PortalProfileComponent } from '../../components/mentor-portal/portal-profile';
 import { SelectedProfileLayoutComponent } from '../../components/mentor-portal/selected-profile-layout';
@@ -16,18 +18,20 @@ import { SelectedProfileLayoutComponent } from '../../components/mentor-portal/s
 interface AssignmentIdentity {
   menteeUid: string;
   assignedAt: Timestamp;
+  mentorUid: string;
 }
 
 function matchesAssignment(data: Record<string, unknown> | undefined, assignment: AssignmentIdentity): boolean {
   const assignedAt = data?.['assignedAt'];
   return data?.['menteeUid'] === assignment.menteeUid
+    && (data?.['mentorUid'] === undefined || data['mentorUid'] === assignment.mentorUid)
     && assignedAt instanceof Timestamp && assignedAt.isEqual(assignment.assignedAt);
 }
 
 @Component({
   selector: 'app-my-mentee',
   templateUrl: './my-mentee.component.html',
-  imports: [PortalHeaderComponent, PortalProfileComponent, SelectedProfileLayoutComponent],
+  imports: [PortalContactComponent, PortalLoadingOverlayComponent, PortalHeaderComponent, PortalProfileComponent, SelectedProfileLayoutComponent],
   styleUrls: ['../../components/mentor-portal/portal-page.scss', './my-mentee.component.scss']
 })
 export class MyMenteeComponent implements OnInit {
@@ -39,26 +43,29 @@ export class MyMenteeComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   readonly language = inject(LanguageService);
   readonly profile = signal<SharedProfileFields | null>(null);
+  readonly contactDetails = computed(() => {
+    const profile = this.profile();
+    return { email: normalizeSharedEmail(profile?.email), phone: normalizeSharedPhone(profile?.phone) };
+  });
   readonly extraSections = SHARED_PROFILE_SECTIONS.filter(({ key }) =>
     key === 'goals' || key === 'interests' || key === 'hobbies' || key === 'matchReasons'
   );
   readonly loggingOut = signal(false);
 
   hasExtraDetails(profile: SharedProfileFields): boolean {
-    return this.extraSections.some(({ key }) => !!profile[key]);
+    const { email, phone } = this.contactDetails();
+    return Boolean(email || phone) || this.extraSections.some(({ key }) => !!this.section(profile, key));
   }
 
   hasProfileDetails(profile: SharedProfileFields): boolean {
-    return !!(profile.summaryEn || profile.summaryHe || profile.personalBackground || profile.professionalBackground
-      || profile.sharedInterests || profile.email || profile.phone || this.hasExtraDetails(profile));
+    return !!(profile.summaryEn || profile.summaryHe || this.section(profile, 'personalBackground')
+      || this.section(profile, 'professionalBackground') || this.section(profile, 'sharedInterests') || this.hasExtraDetails(profile));
   }
 
-  connectionTags(value?: string): string[] {
-    return value?.split(/\r?\n/).map(item => item.trim()).filter(Boolean) ?? [];
-  }
+  readonly connectionTags = connectionTags;
 
-  mailLink(email: string): string {
-    return 'mailto:' + encodeURIComponent(email).replace('%40', '@');
+  section(profile: SharedProfileFields, key: typeof SHARED_PROFILE_SECTIONS[number]['key']): string | undefined {
+    return sharedSection(profile, key, this.language.language());
   }
   readonly state = signal<'loading' | 'empty' | 'error' | 'ready'>('loading');
   readonly accessError = signal(false);
@@ -127,9 +134,10 @@ export class MyMenteeComponent implements OnInit {
           if (this.assignment && matchesAssignment(data, this.assignment)) return;
 
           this.resetProfile('empty');
-          if (typeof data?.['menteeUid'] !== 'string' || !(data['assignedAt'] instanceof Timestamp)) return;
+          if (typeof data?.['menteeUid'] !== 'string' || !(data['assignedAt'] instanceof Timestamp)
+            || (data['mentorUid'] !== undefined && data['mentorUid'] !== uid)) return;
 
-          const assignment = { menteeUid: data['menteeUid'], assignedAt: data['assignedAt'] };
+          const assignment = { menteeUid: data['menteeUid'], assignedAt: data['assignedAt'], mentorUid: uid };
           this.assignment = assignment;
           this.watchSharedProfile(uid, mentorKey, assignment);
         }),

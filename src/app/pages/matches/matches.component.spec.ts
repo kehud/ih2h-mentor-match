@@ -8,6 +8,8 @@ import type { RelationshipStatus } from '../../models/relationship-status.model'
 import { AuthService } from '../../services/auth.service';
 import { LanguageService } from '../../services/language.service';
 import { MatchesService, MenteeAlreadySelectedError, MentorUnavailableError } from '../../services/matches.service';
+import type { MentorAssignment } from '../../models/admin.model';
+import type { SharedProfileFields } from '../../models/shared-mentee-profile.model';
 import { MenteeService } from '../../services/mentee.service';
 import { MatchesComponent } from './matches.component';
 
@@ -16,6 +18,8 @@ describe('MatchesComponent mentor selection', () => {
   let availableMatches: BehaviorSubject<Match[]>;
   let mentee: BehaviorSubject<Mentee | null>;
   let signedIn: BehaviorSubject<boolean>;
+  let currentAssignment: BehaviorSubject<MentorAssignment | null | undefined>;
+  let sharedMentor: BehaviorSubject<SharedProfileFields | null>;
   let relationshipStatus: BehaviorSubject<RelationshipStatus>;
   let matches: Match[];
   let dashboard: HTMLElement;
@@ -51,6 +55,8 @@ describe('MatchesComponent mentor selection', () => {
     mentee = new BehaviorSubject<Mentee | null>(profile);
     signedIn = new BehaviorSubject(true);
     relationshipStatus = new BehaviorSubject<RelationshipStatus>('selected');
+    currentAssignment = new BehaviorSubject<MentorAssignment | null | undefined>(undefined);
+    sharedMentor = new BehaviorSubject<SharedProfileFields | null>(null);
     service = jasmine.createSpyObj<MatchesService>('MatchesService', ['getMyMatches', 'selectMentor']);
     service.getMyMatches.and.returnValue(availableMatches);
     service.selectMentor.and.resolveTo();
@@ -67,8 +73,13 @@ describe('MatchesComponent mentor selection', () => {
         {
           provide: MenteeService,
           useValue: {
-            getMenteeSession: () => combineLatest([signedIn, mentee, relationshipStatus]).pipe(
-              map(([signedIn, mentee, relationshipStatus]) => ({ signedIn, mentee, relationshipStatus }))
+            getMenteeSession: () => combineLatest([signedIn, mentee, relationshipStatus, currentAssignment, sharedMentor]).pipe(
+              map(([signedIn, mentee, relationshipStatus, currentAssignment, sharedMentor]) => ({
+                signedIn, mentee, relationshipStatus, sharedMentor,
+                assignment: currentAssignment === undefined && mentee?.selectedMentorKey
+                  ? { id: mentee.selectedMentorKey, menteeUid: 'mentee-a', matchId: mentee.selectedMatchId }
+                  : currentAssignment ?? null
+              }))
             )
           }
         }
@@ -91,7 +102,7 @@ describe('MatchesComponent mentor selection', () => {
     fixture = TestBed.createComponent(MatchesComponent);
     dashboard = fixture.nativeElement;
     fixture.detectChanges();
-    tick(2500);
+    tick(3000);
     fixture.detectChanges();
   }
 
@@ -168,6 +179,25 @@ describe('MatchesComponent mentor selection', () => {
     expect(mentor.textContent).not.toContain('Mentor1');
     expect(dashboard.querySelector('.match-shell, .pagination, .mobile-floating-progress, .score, .mobile-status-chips, .actions')).toBeNull();
     expect(dashboard.querySelector('.mentor-success-dialog')).toBeNull();
+  }));
+
+  it('uses the assignment match over a legacy pointer and removes approved contact when it ends', fakeAsync(() => {
+    mentee.next(savedProfile(1));
+    currentAssignment.next({ id: 'mentor-3', menteeUid: 'mentee-a', mentorUid: 'mentor-uid', matchId: 'match-3' });
+    sharedMentor.next({ displayName: 'Approved Mentor', email: 'approved@example.test',
+      professionalBackgroundHe: 'רקע מקצועי מאושר' });
+    render();
+    expect(dashboard.querySelector('.my-mentor-card h2')?.textContent).toContain('Approved Mentor');
+    expect(dashboard.querySelector('a[href="mailto:approved@example.test"]')).not.toBeNull();
+    TestBed.inject(LanguageService).setLanguage('he');
+    fixture.detectChanges();
+    expect(dashboard.textContent).toContain('רקע מקצועי מאושר');
+
+    currentAssignment.next(null);
+    sharedMentor.next(null);
+    fixture.detectChanges();
+    expect(dashboard.querySelector('a[href^="mailto:"]')).toBeNull();
+    expect(dashboard.querySelector('.my-mentor-card')).toBeNull();
   }));
 
   it('updates My Mentor next steps for each relationship status in English and Hebrew', fakeAsync(() => {

@@ -26,7 +26,11 @@ before(async () => {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, experimentalDecorators: true
   } });
   const compiledPath = `${temporaryDirectory}/matches.service.mjs`;
-  await writeFile(compiledPath, outputText);
+  const model = await readFile(new URL('../src/app/models/match.model.ts', import.meta.url), 'utf8');
+  await writeFile(`${temporaryDirectory}/match.model.mjs`, ts.transpileModule(model, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 }
+  }).outputText);
+  await writeFile(compiledPath, outputText.replace('../models/match.model', './match.model.mjs'));
   selection = await import(compiledPath);
   environment = await initializeTestEnvironment({
     projectId: 'demo-mentee-selection',

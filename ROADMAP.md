@@ -49,6 +49,28 @@ and deliver them through the local Gmail workflow. Require the current
 assignment. Reuse the existing approved profile or populate the account name on
 confirmation. Track successful delivery and follow-up per assignment.
 
+### Database Architecture & Migration
+
+Move mentors and mentees toward symmetric profiles keyed by their Firebase
+Auth UIDs. Make the assignment the source of truth for the active
+relationship. Preserve participant access boundaries and keep private intake
+separate from approved, assignment-scoped profile data.
+
+Define a three-sheet Excel contract for Mentors, Mentees, and Matches.
+Validate the sheets together, enrich missing cohort values from verified
+sources, and report conflicts for review. Unify invitation records and
+delivery handling while retaining recipient, status, and attempt history.
+
+Maintain a living system design covering schemas, access, data ownership,
+the workbook contract, and migration and rollback procedures. Back up and
+reconcile users, matches, assignments, and invitations before an additive
+migration. Plan all missing mentor accounts using the mentee provisioning mechanism, with no invitation sends during provisioning. Keep existing Auth UIDs and credentials intact. Limit V2 enrichment to cohort ט and migrate other profiles from live data. Retire legacy fields and
+collections only after their consumers and references are resolved.
+
+After the schema and invitation contract stabilize, introduce a local
+invitation backend for authorized operators. Preserve Gmail delivery,
+secure password setup, and duplicate-send and reconciliation safeguards.
+
 ## Product constraints
 
 - Keep routine reporting short. Let either participant report a meeting and count a shared meeting only once, even when both participants report it.

@@ -268,17 +268,16 @@ export class AdminComponent implements OnInit {
     const relationships: AdminRelationshipRow[] = [];
     const mentors = new Map(this.dashboard?.mentorRows.map(mentor => [mentor.id, mentor]));
     for (const mentee of this.cohortMenteeRows) {
-      const key = mentee.selectedMentorKey;
-      // The saved profile is the source of truth for current and legacy selections.
-      if (typeof key === 'string' && key.trim()) {
+      for (const key of mentee.assignedMentorKeys) {
         const mentor = mentors.get(key);
-        const invitation = mentor?.assignedMenteeUid === mentee.id ? mentor : undefined;
+        if (mentor?.assignedMenteeUid !== mentee.id) continue;
         relationships.push({
-          mentee, mentorKey: key, invitationId: invitation?.invitationId,
-          invitationState: invitation?.invitationState, invitedAt: invitation?.invitedAt,
-          firstInvitedAt: invitation?.firstInvitedAt,
-          invitationApprovedAt: invitation?.invitationApprovedAt, invitationUpdatedAt: invitation?.invitationUpdatedAt,
-          status: getRelationshipStatus(invitation, mentor?.connectedMenteeUid === mentee.id)
+          mentee: { ...mentee, mentorName: mentor.mentorFullName ?? null, mentorEmail: mentor.mentorEmail ?? null },
+          mentorKey: key, invitationId: mentor.invitationId,
+          invitationState: mentor.invitationState, invitedAt: mentor.invitedAt,
+          firstInvitedAt: mentor.firstInvitedAt,
+          invitationApprovedAt: mentor.invitationApprovedAt, invitationUpdatedAt: mentor.invitationUpdatedAt,
+          status: getRelationshipStatus(mentor, mentor.connectedMenteeUid === mentee.id)
         });
       }
     }
@@ -735,19 +734,24 @@ export class AdminComponent implements OnInit {
         mentor.firstInvitedAt = undefined;
         mentor.invitedAt = undefined;
         mentor.connectedMenteeUid = undefined;
-        mentor.assignmentStatus = isAssigned ? 'assigned' : 'available';
-        mentor.assignedMenteeUid = isAssigned ? menteeUid : null;
-        mentor.assignedMenteeName = isAssigned && mentee ? this.getMenteeName(mentee) : null;
-        mentor.assignedMenteeEmail = isAssigned && mentee ? mentee.email : null;
+        const remainingLocks = (mentor.legacySelectionMenteeUids ?? []).filter(uid => uid !== menteeUid);
+        mentor.legacySelectionMenteeUids = isAssigned ? [...remainingLocks, menteeUid] : remainingLocks;
+        mentor.assignmentStatus = isAssigned || remainingLocks.length ? 'assigned' : 'available';
+        mentor.assignedMenteeUid = isAssigned ? menteeUid : remainingLocks.length === 1 ? remainingLocks[0] : null;
+        mentor.assignedMatchId = isAssigned ? matchId : undefined;
+        const owner = dashboard.rows.find(row => row.id === mentor.assignedMenteeUid);
+        mentor.assignedMenteeName = owner ? this.getMenteeName(owner) : null;
+        mentor.assignedMenteeEmail = owner?.email ?? null;
         mentor.assignedAt = isAssigned ? new Date() : undefined;
       }
     }
 
+    const currentMentor = dashboard?.mentorRows.find(row => row.id === mentorKey);
     this.topMatchesByMenteeId.forEach((matches, cachedMenteeUid) => {
       matches
         .filter(match => match.mentorKey === mentorKey)
         .forEach(match => {
-          match.isUnavailable = isAssigned && cachedMenteeUid !== menteeUid;
+          match.isUnavailable = currentMentor?.assignmentStatus === 'assigned' && currentMentor.assignedMenteeUid !== cachedMenteeUid;
         });
     });
   }

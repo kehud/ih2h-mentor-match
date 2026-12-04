@@ -1,0 +1,79 @@
+# Additive Firestore migration plan
+
+The [target schema and access contract](DATABASE_SCHEMA.md#target-schema-and-access-contract) defines the document paths and field authority. The [recovery runbook](FLOWS.md#backup-and-rollback) covers backup limitations. The planner emits proposals for review. The executor requires an explicit confirmation bound to the approved plan hash. No execution has taken place.
+
+## Read-only inventory and output
+
+Run from the repository root using the existing read-only Firebase credentials.
+
+```sh
+node scripts/migration-recovery.mjs --live --backup
+node scripts/migration-recovery.mjs --live --dry-run --workbook "$HOME/Downloads/cohort_t_matches_v2.xlsx"
+```
+
+The dry run writes a private `plan-*.json` and `roster-*.json` under the gitignored `private/architecture-migration/` directory. The roster lists every mentor directory key, normalized email, display name, existing UID or provisioning operation, role, and enrichment scope. Keep both artifacts private. The plan includes operation IDs, target paths, fields, dependencies, source versions, expected target state, and holds. Exit code 2 means review is required, with artifacts still available.
+
+The previous report counted only missing cohort values as proposals. All 10 workbook mentees already had cohort ט. The new planning scope covers all 31 missing mentor accounts and reuses the one existing mentor identity. The 16 cohort ט mentor candidates and 10 cohort ט mentee candidates have V2 enrichment staged privately. The other 15 new mentor profiles use existing directory data. The 47 workbook matches reconcile to existing pairs. The migration preserves every match's live `generatedAt` including nanoseconds, along with score, rank, decision, and snapshots. Excel timestamps never supply existing match timestamps.
+
+## Execution order and dependencies
+
+| Stage | Future operation and prerequisites |
+| --- | --- |
+| Recovery baseline | Verify fresh backup and rules release, agree on a write pause, and reconcile Auth metadata against Firestore. Resolve all holds and reconcile selection markers, selected matches, and assignments. Retain the pre-migration readers and preserve source paths. |
+| 31 mentor accounts | Reuse the mentee import provisioning mechanism from `scripts/import-matches.mjs`. Look up exact normalized email, reserve a UID and random initial password in a private durable journal before creating a missing account, and re-read Auth by email after an uncertain result. Reuse a matching existing mentor UID and its credentials. Require a verified role, no competing binding or mentee identity, and operator review of unexpected concurrent accounts. Keep Gmail aliases distinct. Provisioning creates no invitation job, setup link, or email. |
+| Role, bindings and profiles | Resolve each `uidFrom` from the journaled account result. Commit the mentor role in `users/{uid}` and reverse binding together after revalidation. Preserve permissions and workflow markers. Create or fill missing fields in role profiles for verified existing identities and newly provisioned mentors. Keep Auth as the canonical email source. Use existing live profile data across cohorts. |
+| Cohort ט enrichment | Stage nonblank V2 values with workbook hash and row provenance in private intake for verified cohort ט mentees and mentors represented in their reconciled matches. Fill only verified blank cohort metadata where applicable. Leave conflicting values in place for review. Field-level review and approved projection govern what can be published. Other cohorts use live data only. |
+| UID references and relationship protection | Patch UID references within the same match, assignment and approved snapshot IDs. Update a shared snapshot only if its assignment timestamp and mentee UID still match. Preserve every selection, match field, assignment timestamp and access marker. Keep legacy keys and current exclusive assignment semantics through cutover. |
+| Unified invitations | Copy verified history to `invitations/{id}` using the existing job ID, source path and exact typed payload. Use the actual UID captured at dispatch and a successful delivery receipt. For legacy jobs, require a sent timestamp, message ID, and matching reserved UID, binding, and Auth email. Resolve unverifiable sent records before apply. Preserve resend ancestry and historical recipients. History copies are non-dispatchable. Reconcile in-flight work and separately inventory any externally held welcome/reset delivery logs. |
+| Reconcile and cut over | Resolve references and verify preserved values and access checks before switching compatible readers or writers. Leave legacy fields and collections in place until their consumers and the rollback window are resolved. The local invitation backend follows this migration. |
+
+Every future write needs a current source and target check. Apply equal values as no-ops and hold divergent values. Resolve symbolic UIDs before checking targets. For private V2 intake merge only missing leaves, including nested fields, and retain existing provenance or hold if it differs. A rerun uses the same stable operation IDs and the durable Auth reservation until the result is reconciled.
+
+## Apply and resume
+
+Before any live run, rehearse apply, interruption, and rollback in a separate environment. Pause coordinated writers including selections, imports, Auth provisioning, invitation approvals and delivery. Use credentials authorized for the production project only when execution has been separately approved.
+
+The transitional rules preserve legacy queries and constrain migrated assignments and shared profiles to the verified mentor UID. UID role profiles and unified invitation history use scoped exact-document reads. Verify that the deployed default-database rules match the checked-in rules source, record the deployed release ID, and compute the SHA-256 of the verified deployed source. The executor requires a matching recorded hash as an operator attestation. It does not query the rules release. Client writes to new target collections remain denied. Private intake and the administrative migration journal remain backend-only.
+
+During the pause, capture a new backup and generate a version 5 dry run using the exact workbook that will be supplied to apply. Check the roster and report, and use the exact paths printed by those commands. Set `DEPLOYED_RULES_SHA256` to the hash of the verified deployed source.
+
+```sh
+WORKBOOK="$HOME/Downloads/cohort_t_matches_v2.xlsx"
+node scripts/migration-recovery.mjs --live --backup
+node scripts/migration-recovery.mjs --live --dry-run --workbook "$WORKBOOK"
+
+BACKUP='private/architecture-migration/backup-REPLACE_WITH_PRINTED_ID'
+PLAN='private/architecture-migration/plan-REPLACE_WITH_PRINTED_HASH.json'
+PLAN_HASH="${PLAN##*/plan-}"
+PLAN_HASH="${PLAN_HASH%.json}"
+
+node scripts/migration-execute.mjs --live --apply --backup "$BACKUP" \
+  --plan "$PLAN" --workbook "$WORKBOOK" --verified-rules-sha256 "$DEPLOYED_RULES_SHA256" \
+  --confirm "apply:$PLAN_HASH"
+```
+
+The initial backup must have started within two hours of apply or resume. The executor verifies both backup checksums, reconciles baseline Auth identities, regenerates the approved plan from current live data, and checks all Firestore source versions again in the commit transaction. Auth uses owner-only durable UID and password reservation files under the plan's local execution directory. Treat those files as credentials and retain securely through recovery. Firestore changes and the private `architectureMigrationJournal/{planHash}` receipt commit atomically, including role and reverse binding. The executor rejects overlapping targets and batches above its transaction limit. It does not switch readers, publish intake, or send email.
+
+After interruption, resume by rerunning the same command on the same operator machine with the same backup, plan, workbook and reservation directory. A committed receipt prevents duplicate writes. If a crashed process leaves `private/architecture-migration/execution.lock`, verify that no other executor is running before removing the empty lock directory. If the baseline expires or the inputs drift, stop and reconcile the journal and any reserved Auth accounts before approving a new baseline. Run only one operator session across machines.
+
+## Isolated rehearsal
+
+`npm run test:import` uses the existing Auth and Firestore emulators to rehearse backup, planning, interrupted Auth creation, apply, resume, and rollback against synthetic data. The recovery and executor CLIs also accept `--emulator` in place of `--live` for manual rehearsal. Both emulator hosts must be loopback and the project ID must begin with `demo-`. Emulator artifacts and operation locks live under a project and endpoint-specific subdirectory. They cannot be used for live apply. Live apply still requires the deployed-rules attestation.
+
+## Rollback command and verification
+
+Pause writers again and retain or restore compatible readers and rules. Use the same backup and plan with the same local execution directory.
+
+```sh
+node scripts/migration-execute.mjs --live --rollback --backup "$BACKUP" \
+  --plan "$PLAN" --confirm "rollback:$PLAN_HASH"
+```
+
+Rollback refuses to overwrite newer target document versions or remove newly created parent documents with descendants. It restores only journaled fields and removes only migration-created Firestore documents. It keeps the receipt for audit and leaves Auth accounts intact. Any migration-created identity whose role and binding were undone requires separate operator review before reuse. An Auth-only interruption can be closed with rollback, leaving the reserved identities for reconciliation.
+
+
+Before execution, verify backup hashes and readability, record the deployed rules version, and rehearse reversal in a separate environment. Record existing Auth UIDs, provider metadata, application roles and bindings. Auth metadata cannot restore passwords, sessions, or MFA secrets, so keeping the original Auth records and credentials intact is a migration requirement.
+
+Journal operation IDs, before-values, target versions, and the outcome of each Auth create. On rollback, pause affected writers, restore compatible readers and access gates, and reverse only migration-owned fields whose post-write versions still match. Preserve newer selections, activity and delivery evidence. Review access for newly provisioned accounts individually. Keep existing accounts intact.
+
+Verify every original UID and provider, unchanged credential settings and representative existing sign-ins, exact original match IDs/ranks/scores/decisions/timestamps, selection and assignment identity, revocation on reassignment, invitation IDs and delivery evidence, and denial of participant reads for private intake and jobs. Confirm provisioning generated no invitation jobs or emails. Record counts, any deliberate exclusions, and version mismatches before closing rollback.

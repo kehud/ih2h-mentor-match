@@ -9,6 +9,8 @@ export interface AdminMentee extends Mentee {
 export interface MentorAssignment extends InvitationSummary {
   id: string;
   menteeUid: string;
+  mentorUid?: string;
+  matchId?: string;
   assignedAt?: unknown;
   portalAssignmentAt?: unknown;
   portalMenteeUid?: string;
@@ -17,6 +19,7 @@ export interface MentorAssignment extends InvitationSummary {
 
 export interface AdminMentor {
   id: string;
+  mentorUid?: string;
   mentorFullName?: string;
   mentorEmail?: string;
 }
@@ -47,6 +50,8 @@ export interface AdminMentorRow extends AdminMentor, InvitationSummary {
   activeMatchCountsByCohort: Map<string | null, number>;
   assignmentStatus: 'available' | 'assigned';
   assignedMenteeUid: string | null;
+  legacySelectionMenteeUids?: string[];
+  assignedMatchId?: string;
   connectedMenteeUid?: string;
   assignedMenteeName: string | null;
   assignedMenteeEmail: string | null;

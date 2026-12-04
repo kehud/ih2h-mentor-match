@@ -9,6 +9,8 @@ import {
   collection,
   doc,
   getDocFromServer,
+  getDocsFromServer,
+  limit,
   onSnapshot,
   query,
   runTransaction,
@@ -17,13 +19,12 @@ import {
   where
 } from 'firebase/firestore';
 
-import { Match } from '../models/match.model';
+import { Match, matchBelongsTo } from '../models/match.model';
+import type { MentorAssignment } from '../models/admin.model';
 
-interface MentorAssignment {
-  menteeUid: string;
-}
+type AssignmentAvailability = Pick<MentorAssignment, 'menteeUid' | 'mentorUid'>;
 
-const unavailableAssignment: MentorAssignment = {
+const unavailableAssignment: AssignmentAvailability = {
   menteeUid: '__unavailable__'
 };
 
@@ -78,7 +79,7 @@ export class MatchesService {
           where('menteeId', '==', user.uid)
         );
 
-        const mentorAssignments = new Map<string, MentorAssignment | null>();
+        const mentorAssignments = new Map<string, AssignmentAvailability | null>();
         let currentMatches: Match[] = [];
 
         const publishAvailableMatches = () => {
@@ -91,7 +92,8 @@ export class MatchesService {
             currentMatches.filter(match => {
               const assignment = mentorAssignments.get(match.mentorKey);
 
-              return !assignment || assignment.menteeUid === user.uid;
+              return !assignment || (assignment.menteeUid === user.uid
+                && (!assignment.mentorUid || !match.mentorUid || assignment.mentorUid === match.mentorUid));
             })
           );
         };
@@ -117,7 +119,7 @@ export class MatchesService {
               assignmentSnapshot => {
                 mentorAssignments.set(
                   mentorKey,
-                  assignmentSnapshot.exists() ? assignmentSnapshot.data() as MentorAssignment : null
+                  assignmentSnapshot.exists() ? assignmentSnapshot.data() as AssignmentAvailability : null
                 );
                 publishAvailableMatches();
               },
@@ -138,9 +140,10 @@ export class MatchesService {
           snapshot => {
             currentMatches = snapshot.docs
               .map(document => ({
-                id: document.id,
-                ...document.data()
+                ...document.data(),
+                id: document.id
               } as Match))
+              .filter(match => matchBelongsTo(match, user.uid))
               .sort((a, b) => a.rank - b.rank);
 
             reconcileAssignmentListeners();
@@ -178,6 +181,12 @@ export class MatchesService {
     const menteeRef = doc(db, 'mentees', user.uid);
 
     try {
+      const existing = await getDocsFromServer(query(collection(db, 'mentorAssignments'),
+        where('menteeUid', '==', user.uid), limit(2)));
+      if (existing.size === 1 && existing.docs[0].id === mentorKey
+        && (existing.docs[0].get('matchId') ?? matchId) === matchId) return;
+      if (!existing.empty) throw new MenteeAlreadySelectedError();
+
       await runTransaction(db, async transaction => {
         const [matchSnapshot, assignmentSnapshot, menteeSnapshot] = await Promise.all([
           transaction.get(matchRef),
@@ -189,7 +198,7 @@ export class MatchesService {
           transaction,
           matchSnapshot.data() as Partial<Match> | undefined,
           assignmentSnapshot.exists(),
-          menteeSnapshot.data() as { selectedMentorKey?: string; firstSelectionAt?: unknown } | undefined,
+          menteeSnapshot.data() as { selectedMentorKey?: string; selectedMatchId?: string; firstSelectionAt?: unknown } | undefined,
           user.uid,
           mentorKey,
           matchId,
@@ -204,9 +213,10 @@ export class MatchesService {
         throw error;
       }
 
-      if (profile.get('selectedMentorKey')) {
+      if (profile.get('selectedMentorKey') || profile.get('selectedMatchId')) {
         if (profile.get('selectedMatchId') === matchId && profile.get('selectedMentorKey') === mentorKey) {
-          return;
+          const saved = await getDocFromServer(assignmentRef).catch(() => null);
+          if (saved?.get('menteeUid') === user.uid && (saved.get('matchId') ?? matchId) === matchId) return;
         }
         throw new MenteeAlreadySelectedError();
       }
@@ -250,13 +260,14 @@ export class MatchesService {
       const mentee = menteeSnapshot.data() as {
         feedbackActionCount?: unknown;
         selectedMentorKey?: string;
+        selectedMatchId?: string;
       } | undefined;
 
-      if (!storedMatch || storedMatch.menteeId !== user.uid || !matchSnapshot.exists()) {
+      if (!storedMatch || !matchBelongsTo(storedMatch as Match, user.uid) || !matchSnapshot.exists()) {
         throw new Error('Match does not belong to the authenticated mentee.');
       }
 
-      if (mentee?.selectedMentorKey) {
+      if (mentee?.selectedMentorKey || mentee?.selectedMatchId) {
         throw new MenteeAlreadySelectedError();
       }
 
@@ -291,7 +302,7 @@ export class MatchesService {
     transaction: Transaction,
     match: Partial<Match> | undefined,
     assignmentExists: boolean,
-    mentee: { selectedMentorKey?: string; firstSelectionAt?: unknown } | undefined,
+    mentee: { selectedMentorKey?: string; selectedMatchId?: string; firstSelectionAt?: unknown } | undefined,
     menteeUid: string,
     mentorKey: string,
     matchId: string,
@@ -299,7 +310,7 @@ export class MatchesService {
     assignmentRef: ReturnType<typeof doc>,
     menteeRef: ReturnType<typeof doc>
   ): void {
-    if (!match || match.menteeId !== menteeUid || !match.mentorKey) {
+    if (!match || !matchBelongsTo(match as Match, menteeUid) || !match.mentorKey) {
       throw new Error('Match does not belong to the authenticated mentee.');
     }
 
@@ -307,9 +318,11 @@ export class MatchesService {
       throw new Error('Match mentor has changed. Please refresh and try again.');
     }
 
-    if (mentee?.selectedMentorKey) {
+    if (mentee?.selectedMentorKey || mentee?.selectedMatchId) {
       throw new MenteeAlreadySelectedError();
     }
+
+    if (match.decision === 'selected') throw new MenteeAlreadySelectedError();
 
     if (assignmentExists) {
       throw new MentorUnavailableError();
@@ -319,7 +332,9 @@ export class MatchesService {
 
     transaction.set(assignmentRef, {
       menteeUid,
-      assignedAt: selectionTimestamp
+      assignedAt: selectionTimestamp,
+      matchId,
+      ...(match.mentorUid ? { mentorUid: match.mentorUid } : {})
     });
 
     transaction.set(menteeRef, {

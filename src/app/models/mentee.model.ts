@@ -1,5 +1,6 @@
 export interface Mentee {
   email: string;
+  displayName?: string;
   firstName: string;
   lastName: string;
   status: 'active' | 'inactive';
@@ -11,4 +12,26 @@ export interface Mentee {
   cohort?: string;
   createdAt?: unknown;
   feedbackActionCount?: number;
+}
+
+export interface RoleProfile {
+  uid: string;
+  displayName?: string;
+  firstName?: string;
+  lastName?: string;
+  cohort?: string;
+}
+
+export function profileText(value: unknown): string | undefined {
+  return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
+export function mergeMenteeProfile(legacy: Mentee, canonical?: RoleProfile): Mentee {
+  return {
+    ...legacy,
+    displayName: profileText(canonical?.displayName),
+    firstName: profileText(canonical?.firstName) ?? legacy.firstName,
+    lastName: profileText(canonical?.lastName) ?? legacy.lastName,
+    cohort: profileText(canonical?.cohort) ?? legacy.cohort
+  };
 }

@@ -31,14 +31,14 @@ function fixture(sendStatus = 'successful') {
     data: () => records.get(key), get: field => records.get(key)?.[field], exists: records.has(key)
   });
   const db = {
-    collection: name => ({ doc: key => `${name}/${key}` }),
+    collection: name => ({ doc: id => ({ id, path: `${name}/${id}` }) }),
     async runTransaction(work) {
       const writes = [];
       const result = await work({
-        get: async key => snapshot(key),
-        getAll: async (...keys) => keys.map(snapshot),
-        create: (key, data) => writes.push(() => records.set(key, data)),
-        update: (key, data) => writes.push(() => records.set(key, { ...records.get(key), ...data }))
+        get: async ref => snapshot(ref.path),
+        getAll: async (...refs) => refs.map(ref => snapshot(ref.path)),
+        create: (ref, data) => writes.push(() => records.set(ref.path, data)),
+        update: (ref, data) => writes.push(() => records.set(ref.path, { ...records.get(ref.path), ...data }))
       });
       writes.forEach(write => write());
       return result;
@@ -175,6 +175,15 @@ test('conflicting accounts and reassignments do not dispatch', async () => {
   assert.equal(state.deliveries.length, 0);
 });
 
+test('a job that is no longer the assignment’s current invitation does not dispatch', async () => {
+  const state = fixture();
+  state.records.set(assignmentPath, { ...state.records.get(assignmentPath), invitationId: 'invitation0000000002' });
+  await assert.rejects(deliverInvitation(state.options), /Assignment or selection changed/);
+  assert.equal(state.records.get(jobPath).state, 'approved');
+  assert.equal(state.accounts.size, 0);
+  assert.equal(state.deliveries.length, 0);
+});
+
 test('only expired pre-dispatch claims can be recovered automatically', () => {
   assert.equal(isRetryable({ state: 'preparing', leaseUntil: Timestamp.fromMillis(1000) }, 2000), true);
   assert.equal(isRetryable({ state: 'preparing', leaseUntil: Timestamp.fromMillis(3000) }, 2000), false);
@@ -216,4 +225,25 @@ test('delivery accepts expanded approved fields but does not include them in the
     .map(part => Buffer.from(part[1], 'base64').toString()).join(' ');
   assert.match(mimeBodies, /Private Name/);
   assert.doesNotMatch(mimeBodies, /Approved goals|Approved reasons|shared@example.test|12025550123/);
+});
+
+
+test('delivery reuses a linked password identity and records the actual UID for migrated profiles', async () => {
+  const state = fixture();
+  const uid = 'existing-mentor';
+  const account = { ...state.passwordAccount(uid, recipient),
+    providerData: [{ providerId: 'password' }, { providerId: 'google.com' }] };
+  state.accounts.set(uid, account);
+  state.records.set(`users/${uid}`, { role: 'mentor', mentorKey: 'mentor-key', email: recipient });
+  state.records.set('mentorBindings/mentor-key', { uid });
+  state.records.set(assignmentPath, { ...state.records.get(assignmentPath), mentorUid: uid, matchId: 'selected-match' });
+  state.records.set('mentees/mentee', { selectedMentorKey: 'mentor-key', selectedMatchId: 'selected-match' });
+  const profile = 'mentorSharedProfiles/mentor-key';
+  state.records.set(profile, { ...state.records.get(profile), mentorUid: 'wrong-uid', goalsHe: 'מטרה' });
+  await assert.rejects(deliverInvitation(state.options), /missing or stale/);
+  state.records.set(profile, { ...state.records.get(profile), mentorUid: uid });
+  assert.equal(await deliverInvitation(state.options), 'sent');
+  assert.equal(state.records.get(jobPath).recipientUid, uid);
+  assert.notEqual(state.records.get(jobPath).reservedUid, uid);
+  assert.deepEqual([...state.accounts.values()], [account]);
 });

@@ -8,6 +8,16 @@ body { background: #f5f3f1; }
 .auth-transition-logo { width: 58px; height: 58px; object-fit: contain; }
 .auth-transition-overlay strong { font-size: 16px; }
 .auth-transition-overlay.is-hidden { visibility: hidden; opacity: 0; transition: opacity 240ms ease, visibility 0s linear 240ms; }
+.loading-spinner {
+  inline-size: 14px;
+  block-size: 14px;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: loading-spin .75s linear infinite;
+}
+@keyframes loading-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .loading-spinner { animation: none; } }
 .matches-retry { min-height: 40px; margin-top: 8px; padding: 0 18px; border: 1px solid #0b59c5; border-radius: 9px; color: #084ba8; background: rgba(255, 255, 255, .9); font: inherit; font-weight: 700; cursor: pointer; }
 .mobile-status-chips, .mobile-floating-progress { display: none; }
 app-matches .actions .pass { border-color: #e7b7be; color: #93404f; background: #fff3f4; transition: border-color .15s ease, color .15s ease, background .15s ease, box-shadow .15s ease; }

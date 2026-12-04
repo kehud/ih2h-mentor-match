@@ -14,17 +14,20 @@ const candidate = { id: 'match-a', mentorKey: 'mentor-a', rank: 1 };
 
 before(async () => {
   assert.ok(process.env.FIRESTORE_EMULATOR_HOST, 'A local Firestore emulator is required.');
-  // Transpile only the service under test. Type-only model imports disappear;
-  // Angular and Firestore imports stay real, including the transaction code.
+  // Transpile the service and its runtime model helpers against the real SDK.
   await mkdir(new URL('../tmp/', import.meta.url), { recursive: true });
   temporaryDirectory = await mkdtemp(new URL('../tmp/admin-service-test-', import.meta.url));
-  const source = await readFile(new URL('../src/app/services/admin.service.ts', import.meta.url), 'utf8');
-  const { outputText } = ts.transpileModule(source, { compilerOptions: {
-    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, experimentalDecorators: true
-  } });
-  const compiledPath = `${temporaryDirectory}/admin.service.mjs`;
-  await writeFile(compiledPath, outputText);
-  ({ AdminService } = await import(compiledPath));
+  for (const [folder, name] of [
+    ['services', 'admin.service'], ['models', 'match.model'], ['models', 'mentee.model']
+  ]) {
+    const source = await readFile(new URL(`../src/app/${folder}/${name}.ts`, import.meta.url), 'utf8');
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022, experimentalDecorators: true }
+    });
+    await writeFile(`${temporaryDirectory}/${name}.mjs`,
+      outputText.replace(/\.\.\/models\/(match|mentee)\.model/g, './$1.model.mjs'));
+  }
+  ({ AdminService } = await import(new URL(`file://${temporaryDirectory}/admin.service.mjs`)));
   environment = await initializeTestEnvironment({
     projectId: 'demo-admin-service',
     firestore: { rules: await readFile(new URL('../firestore.rules', import.meta.url), 'utf8') }
@@ -162,4 +165,58 @@ test('selection and clearing continue to update all three records and the match 
   await service.clearTopMatchSelection('mentee-a', candidate);
   assert.equal((await service.getTopMatches('mentee-a', dashboard.mentorRows)).topMatches[0].decision, 'pending');
   await service.removeMatch('mentee-a', candidate);
+});
+
+test('canonical names and cohort populate the dashboard while the current assignment overrides stale pointers', async () => {
+  await seed({
+    'mentees/mentee-a': { email: 'a@example.test', firstName: 'Legacy', selectedMentorKey: 'old-mentor' },
+    'menteeProfiles/mentee-a': { uid: 'mentee-a', displayName: 'Canonical Mentee', cohort: 'Cohort ט' },
+    'mentorProfiles/mentor-uid': { uid: 'mentor-uid', displayName: 'Canonical Mentor' },
+    'mentorAssignments/mentor-a': { menteeUid: 'mentee-a', mentorUid: 'mentor-uid', matchId: 'match-a' }
+  });
+  const dashboard = await service.getDashboard();
+  const mentee = dashboard.rows.find(item => item.id === 'mentee-a');
+  assert.equal(service.getMenteeName(mentee), 'Canonical Mentee');
+  assert.equal(mentee.cohort, 'Cohort ט');
+  assert.equal(mentee.selectedMentorKey, 'mentor-a');
+  assert.equal(mentee.selectedMatchId, 'match-a');
+  const mentor = dashboard.mentorRows.find(item => item.id === 'mentor-a');
+  assert.equal(mentor.mentorFullName, 'Canonical Mentor');
+  assert.equal(mentor.assignedMenteeUid, 'mentee-a');
+});
+
+test('writes the verified match and mentor UID on a new assignment while retaining legacy pointers', async () => {
+  await seed({
+    'mentorBindings/mentor-a': { uid: 'mentor-uid' },
+    'matches/match-a': { menteeId: 'mentee-a', menteeUid: 'mentee-a', mentorUid: 'mentor-uid',
+      mentorKey: 'mentor-a', decision: 'pending', rank: 1 }
+  });
+  await service.updateTopMatchStatus('mentee-a', candidate, 'selected');
+  const assignment = await getDoc(doc(admin, 'mentorAssignments/mentor-a'));
+  assert.equal(assignment.get('mentorUid'), 'mentor-uid');
+  assert.equal(assignment.get('matchId'), 'match-a');
+  assert.equal((await getDoc(doc(admin, 'mentees/mentee-a'))).get('selectedMentorKey'), 'mentor-a');
+});
+
+test('legacy locks block availability and admin selection without producing a verified assignment', async () => {
+  await seed({ 'mentees/mentee-b': { email: 'b@example.test', selectedMatchId: 'match-b' } });
+  const dashboard = await service.getDashboard();
+  const mentor = dashboard.mentorRows.find(row => row.id === 'mentor-a');
+  assert.equal(mentor.assignmentStatus, 'assigned');
+  assert.equal(mentor.assignedMenteeUid, 'mentee-b');
+  assert.deepEqual(dashboard.rows.find(row => row.id === 'mentee-b').assignedMentorKeys, []);
+  assert.equal((await service.getTopMatches('mentee-a', dashboard.mentorRows)).topMatches[0].isUnavailable, true);
+  await assert.rejects(service.updateTopMatchStatus('mentee-a', candidate, 'selected'), /saved selection/);
+  assert.equal((await getDoc(doc(admin, 'mentorAssignments/mentor-a'))).exists(), false);
+});
+
+test('a verified assignment takes precedence over competing legacy selection claims', async () => {
+  await seed({
+    'mentees/mentee-b': { selectedMentorKey: 'mentor-a' },
+    'mentorAssignments/mentor-a': { menteeUid: 'mentee-a' }
+  });
+  const dashboard = await service.getDashboard();
+  assert.equal(dashboard.mentorRows.find(row => row.id === 'mentor-a').assignedMenteeUid, 'mentee-a');
+  assert.deepEqual(dashboard.rows.find(row => row.id === 'mentee-b').assignedMentorKeys, []);
+  assert.equal(service.getMenteeName(dashboard.rows.find(row => row.id === 'mentee-b')), 'mentee-b');
 });

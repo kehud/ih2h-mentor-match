@@ -1,4 +1,4 @@
-:host { display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; height: 64px; padding: 0 25px 0 23px; border-radius: 14px; background: rgba(255, 255, 255, .91); box-shadow: 0 6px 16px rgba(29, 38, 60, .11); }
+:host { position: sticky; inset-block-start: env(safe-area-inset-top, 0px); z-index: 2; display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; height: 64px; padding: 0 25px 0 23px; border-radius: 14px; background: rgba(255, 255, 255, .98); box-shadow: 0 6px 16px rgba(29, 38, 60, .11); }
 .brand { display: flex; align-items: center; gap: 12px; color: #102c54; text-decoration: none; }
 .brand-mark { width: 63px; height: 63px; flex: 0 0 auto; object-fit: contain; }
 .brand strong { display: block; font-size: 26px; letter-spacing: -1.3px; line-height: 28px; }
@@ -9,7 +9,7 @@
 button { font: inherit; }
 
 @media (max-width: 720px) {
-  :host { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 2; height: 50px; padding: 0 14px; border: 1px solid rgba(220, 226, 234, .82); background: rgba(255, 255, 255, .98); box-shadow: 0 2px 8px rgba(29, 38, 60, .1); }
+  :host { height: 50px; padding: 0 14px; border: 1px solid rgba(220, 226, 234, .82); background: rgba(255, 255, 255, .98); box-shadow: 0 2px 8px rgba(29, 38, 60, .1); }
   .brand { gap: 8px; }
   .brand-mark { width: 41px; height: 41px; }
   .brand strong { font-size: 19px; line-height: 21px; }

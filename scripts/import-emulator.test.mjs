@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHmac } from 'node:crypto';
 import XLSX from 'xlsx';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
@@ -13,7 +15,9 @@ import { getAuth as getClientAuth, connectAuthEmulator, verifyPasswordResetCode,
   confirmPasswordReset, signInWithEmailAndPassword } from 'firebase/auth';
 import { getFirestore as getClientFirestore, connectFirestoreEmulator, doc, getDocFromServer,
   collection, query, where, getDocsFromServer, runTransaction, serverTimestamp } from 'firebase/firestore';
-import { runImport } from './import-matches.mjs';
+import { exportCredentials, runImport } from './import-matches.mjs';
+import { runImportV2 } from './import-v2.mjs';
+import { publishAssignmentProfile } from './publish-assignment-profile.mjs';
 import { digest } from './firebase-script-utils.mjs';
 
 assert.match(process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1):\d+$/);
@@ -61,7 +65,7 @@ async function assertCanSignIn(email, password) {
   assert.ok(response.ok, 'The Auth emulator should accept the account password');
 }
 
-test('replace imported mentees’ matches and reset selections while provisioning new accounts', async () => {
+test('protect existing selections while provisioning new legacy accounts', async () => {
   const stamp = Timestamp.fromMillis(1730000000000);
   const keptEmail = 'retained-mentor@example.test';
   const otherEmail = 'other-mentor@example.test';
@@ -138,10 +142,14 @@ test('replace imported mentees’ matches and reset selections while provisionin
 
   const summary = await runImport(options);
   assert.deepEqual(summary.errors, []);
-  assert.deepEqual(summary.conflicts, [{ email: 'old-1@example.test', message: 'Existing cohort differs from workbook' }]);
+  assert.deepEqual(summary.conflicts, [
+    { email: 'old-0@example.test', message: 'V1 skipped a protected selection or assignment' },
+    { email: 'old-1@example.test', message: 'Existing cohort differs from workbook' },
+    { email: 'old-1@example.test', message: 'V1 skipped a protected selection or assignment' }
+  ]);
   const totals = {
-    createdUsers: 10, existingUsers: 2, replacedMentees: 2, replacedMatches: 1,
-    deletedMatches: 2, addedMatches: 12, existingMatches: 0, resetSelections: 2, resetAssignments: 2
+    createdUsers: 10, existingUsers: 2, replacedMentees: 0, replacedMatches: 0,
+    deletedMatches: 0, addedMatches: 10, existingMatches: 0, resetSelections: 0, resetAssignments: 0
   };
   for (const [key, count] of Object.entries(totals)) {
     assert.equal(dryRun[key], count, `dry run: ${key}`);
@@ -170,27 +178,18 @@ test('replace imported mentees’ matches and reset selections while provisionin
   assert.equal(newMentee.get('cohort'), 'test cohort');
   assert.equal(newMentee.get('createdAt').toMillis(), Date.parse(newUser.metadata.creationTime));
 
-  assert.ok((await db.getAll(...staleRefs)).every(doc => !doc.exists));
-  const imported = [];
+  assert.ok((await db.getAll(...staleRefs)).every(doc => doc.exists));
   for (const [index, profile] of (await db.getAll(...activeProfiles)).entries()) {
-    const { selectedMatchId, selectedMentorKey, selectedMentorRank, selectedAt, ...preserved } =
-      profilesBefore[index].data();
-    assert.deepEqual(profile.data(), preserved);
-    const matches = await db.collection('matches').where('menteeId', '==', profile.id).orderBy('rank').get();
-    assert.deepEqual(matches.docs.map(doc => [doc.get('mentorKey'), doc.get('rank'), doc.get('decision')]),
-      index === 0 ? [[mentorKey(extraRow.mentorEmail), 1, 'pending'], [keptKey, 2, 'liked']]
-        : [[otherKey, 1, 'pending']]);
-    assert.ok(matches.docs.every(doc => doc.get('legacyField') === undefined));
-    imported.push(profile, ...matches.docs);
+    assert.deepEqual(profile.data(), profilesBefore[index].data());
   }
 
   const repeat = await runImport(options);
   assert.deepEqual(repeat.errors, []);
   for (const key of ['addedMatches', 'deletedMatches', 'replacedMatches', 'replacedMentees',
     'resetSelections', 'resetAssignments', 'createdUsers']) assert.equal(repeat[key], 0, key);
-  assert.equal(repeat.existingMatches, 13);
+  assert.equal(repeat.existingMatches, 10);
   assert.equal(repeat.credentialsFile, undefined);
-  const unchanged = [...before, ...imported];
+  const unchanged = [...before, ...profilesBefore];
   for (const [index, doc] of (await db.getAll(...unchanged.map(snapshot => snapshot.ref))).entries()) {
     assert.deepEqual(doc.data(), unchanged[index].data(), doc.ref.path);
     assert.ok(doc.updateTime.isEqual(unchanged[index].updateTime), doc.ref.path);
@@ -266,10 +265,11 @@ test('a failed replacement leaves the old matches, selection, and assignment tog
 
   const retry = await runImport(options);
   assert.deepEqual(retry.errors, []);
-  assert.equal(retry.deletedMatches, 1);
-  assert.equal(retry.addedMatches, 1);
-  assert.equal(retry.resetSelections, 1);
-  assert.equal(retry.resetAssignments, 1);
+  assert.match(retry.conflicts[0].message, /protected selection/);
+  assert.equal(retry.deletedMatches, 0);
+  assert.equal(retry.addedMatches, 0);
+  assert.equal(retry.resetSelections, 0);
+  assert.equal(retry.resetAssignments, 0);
 });
 
 test('continue after a Firestore failure and safely retry the already-created account', async () => {
@@ -405,6 +405,26 @@ test('recover the original credential export after interruption before publicati
   assert.equal(path.basename(retry.credentialsFile), manifest.replace('export-', 'credentials-').replace('.json', '.csv'));
 });
 
+test('an invalid reservation preserves the pending file and resumes the original export after recovery', () => {
+  const output = path.join(root, 'invalid-reservation');
+  fs.mkdirSync(output, { mode: 0o700 });
+  const pending = 'pending-recovery.json';
+  const pendingPath = path.join(output, pending);
+  const reservation = { uid: 'reserved-user', email: 'reserved@example.test' };
+  fs.writeFileSync(pendingPath, JSON.stringify(reservation), { mode: 0o600 });
+  const candidates = [{ uid: reservation.uid, pending }];
+  assert.throws(() => [...exportCredentials(output, candidates)], /UID, email and password are required/);
+  assert.equal(fs.existsSync(pendingPath), true);
+  assert.equal(fs.readdirSync(output).some(file => file.endsWith('.csv')), false);
+  const manifest = fs.readdirSync(output).find(file => /^export-[a-f0-9-]+\.json$/.test(file));
+
+  fs.writeFileSync(pendingPath, JSON.stringify({ ...reservation, password: 'fixture-secret' }));
+  const [recovered] = [...exportCredentials(output, candidates)];
+  assert.equal(path.basename(recovered), manifest.replace('export-', 'credentials-').replace('.json', '.csv'));
+  assert.equal(fs.readFileSync(recovered, 'utf8'), 'name,email,cohort\r\n"","reserved@example.test",""\r\n');
+  assert.equal(fs.existsSync(pendingPath), false);
+});
+
 test('resume cleanup after interruption immediately following CSV publication', async t => {
   const email = 'after-publication@example.test';
   const options = workbook('after-publication', [row(email)]);
@@ -474,4 +494,217 @@ test('a newly imported mentee can redeem setup and complete the first app login 
   const matches = await getDocsFromServer(query(collection(clientDb, 'matches'), where('menteeId', '==', user.uid)));
   assert.equal(matches.size, 1);
   assert.equal(matches.docs[0].get('mentorKey'), mentorKey(mentorEmail));
+});
+
+function workbookV2(label, mentees, mentors, matches) {
+  const book = XLSX.utils.book_new();
+  for (const [name, rows, headers] of [
+    ['Mentees', mentees, ['menteeEmail', 'menteeName', 'cohort', 'menteePhone', 'menteeBioEn', 'menteeBioHe',
+      'menteeProfessionalBackgroundEn', 'menteeProfessionalBackgroundHe', 'menteeGoalsEn', 'menteeGoalsHe',
+      'menteeInterestsEn', 'menteeInterestsHe', 'menteeHobbiesEn', 'menteeHobbiesHe', 'menteeLanguages']],
+    ['Mentors', mentors, ['mentorEmail', 'mentorName', 'mentorPhone', 'mentorBioEn', 'mentorBioHe',
+      'mentorProfessionalBackgroundEn', 'mentorProfessionalBackgroundHe', 'mentorInterestsEn', 'mentorInterestsHe',
+      'mentorHobbiesEn', 'mentorHobbiesHe', 'mentorLanguages', 'isActive']],
+    ['Matches', matches, ['menteeEmail', 'mentorEmail', 'rank', 'matchScore', 'menteeReasonsEn', 'menteeReasonsHe',
+      'mentorReasonsEn', 'mentorReasonsHe', 'matchedAreasEn', 'matchedAreasHe', 'generatedAt']]
+  ]) {
+    const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows.map(row => headers.map(key => row[key]))]);
+    if (name === 'Matches') {
+      for (let index = 0; index < rows.length; index++) sheet[`K${index + 2}`].z = 'yyyy-mm-dd hh:mm:ss';
+    }
+    XLSX.utils.book_append_sheet(book, sheet, name);
+  }
+  const input = path.join(root, `${label}.xlsx`);
+  XLSX.writeFile(book, input);
+  return { input, secret, db, auth, output: path.join(root, label), newMatchOffset: '+02:00' };
+}
+
+function v2Recommendation(menteeEmail, mentorEmail, extra = {}) {
+  return { menteeEmail, mentorEmail, rank: 1, matchScore: 87.45, generatedAt: 46000.5,
+    menteeReasonsEn: '["Approved recommendation"]', menteeReasonsHe: '[]',
+    mentorReasonsEn: '["Private explanation"]', matchedAreasEn: '[]', matchedAreasHe: '[]', ...extra };
+}
+
+test('V2 checks the entire workbook before provisioning, including cross-role and late row errors', async () => {
+  const menteeEmail = 'v2-invalid-mentee@example.test';
+  const mentorEmail = 'v2-invalid-mentor@example.test';
+  const options = workbookV2('v2-invalid',
+    [{ menteeEmail }], [{ mentorEmail }, { mentorEmail: menteeEmail.toUpperCase() }],
+    [v2Recommendation(menteeEmail, mentorEmail), v2Recommendation(menteeEmail, menteeEmail, { rank: 9 })]);
+  const result = await runImportV2(options);
+  assert.ok(result.errors.some(error => error.includes('also appears in Mentors')));
+  assert.ok(result.errors.some(error => error.includes('Invalid rank')));
+  await assert.rejects(auth.getUserByEmail(menteeEmail), { code: 'auth/user-not-found' });
+  await assert.rejects(auth.getUserByEmail(mentorEmail), { code: 'auth/user-not-found' });
+  assert.equal(fs.existsSync(options.output), false);
+});
+
+test('V2 preserves an assignment-protected set, replaces unselected recommendations and reruns without writes', async () => {
+  const protectedUid = 'v2-assigned';
+  const assignedEmail = 'v2-assigned@example.test';
+  const newEmail = 'v2-new@example.test';
+  const mentorEmail = 'v2-mentor@example.test';
+  const alternateMentorEmail = 'v2-alternate@example.test';
+  const key = 'v2-existing-opaque-key';
+  // Firestore stores timestamps at microsecond precision.
+  const assignedAt = new Timestamp(1700000000, 456000);
+  const assignmentRef = db.doc(`mentorAssignments/${key}`);
+  await auth.createUser({ uid: protectedUid, email: assignedEmail, password: 'original-v2-password' });
+  await Promise.all([
+    db.doc(`users/${protectedUid}`).create({ email: assignedEmail, role: 'mentee' }),
+    db.doc(`mentees/${protectedUid}`).create({ email: assignedEmail, cohort: 'מחזור ט', firstName: 'Original' }),
+    assignmentRef.create({ menteeUid: protectedUid, assignedAt }),
+    db.doc(`adminMentors/${key}`).create({ mentorEmail, mentorFullName: 'Original Mentor' }),
+    db.doc('matches/v2-protected-match').create({
+      menteeId: protectedUid, mentorKey: key, rank: 4, matchScore: 73.25, generatedAt: assignedAt, decision: 'pending'
+    })
+  ]);
+  const before = (await db.doc('matches/v2-protected-match').get()).data();
+  const priorAssignment = await assignmentRef.get();
+  assert.ok(priorAssignment.get('assignedAt').isEqual(assignedAt));
+  const options = workbookV2('v2-import', [
+    { menteeEmail: assignedEmail.toUpperCase(), menteeName: 'Workbook Name', menteeBioEn: 'Private intake' },
+    { menteeEmail: newEmail, menteeName: 'New Mentee' }
+  ], [{ mentorEmail, mentorBioEn: 'Unpublished biography' }, { mentorEmail: alternateMentorEmail }], [
+    v2Recommendation(assignedEmail, mentorEmail),
+    v2Recommendation(assignedEmail, alternateMentorEmail, { rank: 2 }),
+    v2Recommendation(newEmail, mentorEmail)
+  ]);
+  const preview = await runImportV2({ ...options, dryRun: true });
+  assert.equal(preview.protectedMentees, 1);
+  assert.equal(preview.newMatches, 1);
+  assert.equal(fs.existsSync(options.output), false);
+  await assert.rejects(auth.getUserByEmail(newEmail), { code: 'auth/user-not-found' });
+
+  const applied = await runImportV2(options);
+  assert.equal(applied.createdUsers, 3);
+  assert.equal(applied.newMatches, 1);
+  assert.equal(applied.credentialsFiles.length, 1);
+  const [csvPath] = applied.credentialsFiles;
+  assert.equal(fs.statSync(csvPath).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readFileSync(csvPath, 'utf8').trim().split('\r\n').sort(), [
+    'name,email,cohort', `"New Mentee","${newEmail}",""`, `"","${mentorEmail}",""`,
+    `"","${alternateMentorEmail}",""`
+  ].sort());
+  const newUid = (await auth.getUserByEmail(newEmail)).uid;
+  const mentorUid = (await auth.getUserByEmail(mentorEmail)).uid;
+  assert.equal((await db.doc(`users/${mentorUid}`).get()).get('role'), 'mentor');
+  assert.equal((await db.doc(`mentorBindings/${key}`).get()).get('uid'), mentorUid);
+  assert.deepEqual((await db.doc('matches/v2-protected-match').get()).data(), before);
+  const afterAssignment = await assignmentRef.get();
+  assert.ok(afterAssignment.get('assignedAt').isEqual(assignedAt));
+  assert.deepEqual(afterAssignment.data(), priorAssignment.data());
+  assert.ok(afterAssignment.updateTime.isEqual(priorAssignment.updateTime));
+  assert.equal((await db.doc(`menteeProfiles/${protectedUid}`).get()).get('firstName'), 'Original');
+  assert.equal((await db.doc(`privateIntake/${protectedUid}`).get()).get('v2.fields.menteeBioEn'), 'Private intake');
+  assert.deepEqual((await db.doc(`privateIntake/${mentorUid}/matchReasons/v2-protected-match`).get()).get('reasons.en'),
+    ['Private explanation']);
+  const newId = digest(JSON.stringify([newUid, key]));
+  const created = (await db.doc(`matches/${newId}`).get()).data();
+  assert.equal(created.menteeUid, newUid);
+  assert.equal(created.mentorUid, mentorUid);
+  assert.equal(created.mentorReasons, undefined);
+  assert.deepEqual(created.mentorBio, {});
+  const repeat = await runImportV2(options);
+  assert.equal(repeat.firestoreWrites, 0);
+  assert.deepEqual(repeat.credentialsFiles, []);
+
+  const changedOptions = workbookV2('v2-replacement', [{ menteeEmail: newEmail }],
+    [{ mentorEmail: alternateMentorEmail }], [v2Recommendation(newEmail, alternateMentorEmail)]);
+  const replaced = await runImportV2(changedOptions);
+  assert.equal(replaced.removedMatches, 1);
+  assert.equal(replaced.newMatches, 1);
+  assert.equal((await db.doc(`matches/${newId}`).get()).exists, false);
+  assert.deepEqual((await db.doc('matches/v2-protected-match').get()).data(), before);
+  assert.ok((await assignmentRef.get()).updateTime.isEqual(priorAssignment.updateTime));
+  const protectedMatches = await db.collection('matches').where('menteeId', '==', protectedUid).get();
+  assert.deepEqual(protectedMatches.docs.map(match => match.id), ['v2-protected-match']);
+  await assertCanSignIn(assignedEmail, 'original-v2-password');
+});
+
+test('migration rehearsal isolates artifacts, resumes provisioning and reverses its Firestore writes', async () => {
+  const projectId = 'demo-mentor-migration-rehearsal';
+  const isolatedApp = initializeApp({ projectId }, projectId);
+  const isolatedDb = getFirestore(isolatedApp);
+  const isolatedAuth = getAuth(isolatedApp);
+  const execute = promisify(execFile);
+  let artifactRoot;
+  const command = async (script, ...args) => (await execute(process.execPath, [`scripts/${script}.mjs`, '--emulator', ...args], {
+    env: { ...process.env, GCLOUD_PROJECT: projectId }
+  })).stdout;
+  const uid = 'rehearsal-mentee';
+  const menteeEmail = 'rehearsal-mentee@example.test';
+  const mentorEmail = 'rehearsal-mentor@example.test';
+  const key = 'rehearsal-mentor';
+  const stamp = new Timestamp(1700000000, 456000);
+  const initial = { menteeId: uid, mentorKey: key, decision: 'selected', rank: 1, matchScore: 87.45, generatedAt: stamp };
+  try {
+    await isolatedAuth.createUser({ uid, email: menteeEmail, password: 'original-password' });
+    const historicalUid = 'historical-mentor';
+    const historicalEmail = 'historical-mentor@example.test';
+    await isolatedAuth.createUser({ uid: historicalUid, email: historicalEmail, password: 'historical-password' });
+    const batch = isolatedDb.batch();
+    for (const [ref, data] of Object.entries({
+      [`users/${uid}`]: { role: 'mentee', email: menteeEmail },
+      [`mentees/${uid}`]: { email: menteeEmail, cohort: 'מחזור ט', selectedMatchId: 'original', selectedMentorKey: key },
+      [`adminMentors/${key}`]: { mentorEmail, mentorFullName: 'Rehearsal Mentor' },
+      [`mentorAssignments/${key}`]: { menteeUid: uid, assignedAt: stamp },
+      'matches/original': initial,
+      [`users/${historicalUid}`]: { role: 'mentor', mentorKey: 'historical-key', email: historicalEmail },
+      'adminMentors/historical-key': { mentorEmail: historicalEmail },
+      'mentorBindings/historical-key': { uid: historicalUid },
+      'mentorInvitations/historical': { state: 'sent', mentorKey: 'historical-key', recipient: historicalEmail,
+        recipientUid: historicalUid, reservedUid: 'unused-reservation', messageId: 'old-message@example.test', invitedAt: stamp },
+      'users/operator': { role: 'admin', canApproveInvitations: true }
+    })) batch.set(isolatedDb.doc(ref), data);
+    await batch.commit();
+    const { input } = workbookV2('migration-rehearsal', [{ menteeEmail, cohort: 'מחזור ט' }],
+      [{ mentorEmail, mentorBioEn: 'Reviewed profile text', mentorPhone: '+972501234567' }],
+      [v2Recommendation(menteeEmail, mentorEmail)]);
+    const backup = (await command('migration-recovery', '--backup')).match(/Backup complete: (.+) \(/)[1];
+    const plan = (await command('migration-recovery', '--dry-run', '--workbook', input)).match(/Plan: (.+) \(/)[1];
+    artifactRoot = path.dirname(backup);
+    const hash = path.basename(plan).slice(5, -5);
+    // Reproduce a crash after Auth creation and before the atomic Firestore write.
+    const receipt = path.join(artifactRoot, `execution-${hash}`);
+    fs.mkdirSync(receipt, { mode: 0o700, recursive: true });
+    const mentorUid = '9f93e61f-7013-42f0-9c83-ab74daabb4df';
+    const password = 'fixture-reserved-password';
+    fs.writeFileSync(path.join(receipt, `auth-${digest(`auth:${key}`)}.json`),
+      JSON.stringify({ uid: mentorUid, name: 'Rehearsal Mentor', email: mentorEmail, password }), { mode: 0o600 });
+    await isolatedAuth.createUser({ uid: mentorUid, email: mentorEmail, password });
+
+    const apply = ['--apply', '--backup', backup, '--plan', plan, '--workbook', input, '--confirm', `apply:${hash}`];
+    await command('migration-execute', ...apply);
+    assert.match(await command('migration-execute', ...apply), /already committed/);
+    assert.equal((await isolatedDb.doc('matches/original').get()).get('mentorUid'), mentorUid);
+    assert.ok((await isolatedDb.doc('matches/original').get()).get('generatedAt').isEqual(stamp));
+    assert.equal((await isolatedDb.doc(`mentorAssignments/${key}`).get()).get('matchId'), 'original');
+    assert.equal((await isolatedAuth.getUserByEmail(mentorEmail)).uid, mentorUid);
+    assert.equal((await isolatedDb.collection('mentorInvitations').get()).size, 1);
+    const copied = await isolatedDb.doc('invitations/historical').get();
+    assert.equal(copied.get('recipientUid'), historicalUid);
+    assert.equal(copied.get('dispatchable'), false);
+
+    const options = { db: isolatedDb, auth: isolatedAuth, mentorKey: key, operatorUid: 'operator', subject: 'mentor',
+      fields: ['email', 'summaryEn'], consentRef: 'synthetic-approved-fixture' };
+    const reviewed = await publishAssignmentProfile(options);
+    await assert.rejects(publishAssignmentProfile({ ...options, confirmation: 'wrong' }), /Approval hash differs/);
+    await publishAssignmentProfile({ ...options, confirmation: reviewed.hash });
+    const projection = isolatedDb.doc(`menteeSharedMentorProfiles/${key}`);
+    assert.equal((await projection.get()).get('summaryEn'), 'Reviewed profile text');
+    assert.equal((await projection.get()).get('phone'), undefined);
+    // The trusted publisher is a separate operation. Remove its fixture output before testing executor-only rollback.
+    await projection.delete();
+
+    await command('migration-execute', '--rollback', '--backup', backup, '--plan', plan, '--confirm', `rollback:${hash}`);
+    assert.deepEqual((await isolatedDb.doc('matches/original').get()).data(), initial);
+    assert.equal((await isolatedDb.doc(`users/${mentorUid}`).get()).exists, false);
+    assert.equal((await isolatedAuth.getUserByEmail(mentorEmail)).uid, mentorUid);
+  } finally {
+    await deleteApp(isolatedApp);
+    if (artifactRoot && path.basename(artifactRoot).startsWith(projectId + '-emulators-')) {
+      fs.rmSync(artifactRoot, { recursive: true, force: true });
+    }
+  }
 });

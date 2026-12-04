@@ -96,13 +96,22 @@ describe('Admin cohorts', () => {
       assignedMenteeName: 'andrew', assignedMenteeEmail: 'andrew@example.test',
       activeMatchCount: 1, activeMatchCountsByCohort: new Map([[null, 1]])
     };
+    const legacyMentor = {
+      id: 'legacy-mentor', mentorFullName: 'Legacy Mentor',
+      assignmentStatus: 'assigned' as const, assignedMenteeUid: 'legacy',
+      assignedMenteeName: 'legacy', assignedMenteeEmail: 'legacy@example.test',
+      activeMatchCount: 0, activeMatchCountsByCohort: new Map()
+    };
     const getDashboard = spyOn(TestBed.inject(AdminService), 'getDashboard').and.resolveTo({
       ...dashboard,
-      mentorRows: [mentor],
+      mentorRows: [mentor, legacyMentor],
       rows: [
         { ...dashboard.rows[0], selectedMentorKey: 'mentor-one', mentorName: mentor.mentorFullName, mentorEmail: mentor.mentorEmail },
         ...dashboard.rows.slice(1, 3),
-        { ...dashboard.rows[3], selectionStatus: 'selected', selectedMentorKey: 'legacy-mentor' }
+        {
+          ...dashboard.rows[3], selectionStatus: 'selected', selectedMentorKey: legacyMentor.id,
+          assignedMentorKeys: [legacyMentor.id]
+        }
       ]
     });
     const fixture = TestBed.createComponent(AdminComponent);
@@ -132,6 +141,8 @@ describe('Admin cohorts', () => {
     expect(cohort.selectedOptions[0].textContent).toBe('Pilot');
     expect(panel.querySelectorAll('tbody tr').length).toBe(1);
     expect(panel.querySelector('tbody tr')?.textContent).toContain('Mentor One');
+    expect(panel.querySelector('tbody tr')?.textContent).toContain('andrew');
+    expect(panel.querySelector('tbody')?.textContent).not.toContain('anna');
     panel.querySelector<HTMLButtonElement>('tbody button')!.click();
     fixture.detectChanges();
     const detail = page.querySelector<HTMLDialogElement>('.record-dialog')!;
@@ -154,6 +165,7 @@ describe('Admin cohorts', () => {
     cohort.selectedIndex = 2;
     cohort.dispatchEvent(new Event('change'));
     fixture.detectChanges();
+    expect(panel.querySelectorAll('tbody tr').length).toBe(1);
     expect(panel.querySelector('tbody tr')?.textContent).toContain('legacy');
     panel.querySelector<HTMLButtonElement>('tbody button')!.click();
     fixture.detectChanges();

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Both portals use the sticky shared header and a single branded loading overlay with a spinner. Selected-profile headings remain accessible and no longer occupy a visible title row.
+
+- Onboarding CSV exports leave missing names and cohorts blank for both mentors and mentees. Invalid required reservation fields stop export and retain recovery state. Added [regression coverage](scripts/import-emulator.test.mjs) for optional fields, recovery, and repeat imports.
+
+- Fixed pre-migration integration gaps. The worker validates migrated projections and records the actual dispatch UID. Migration supports isolated rehearsal and blocks inconsistent selection or delivery evidence. Live V1 writes are disabled. Added a trusted profile publisher with consent-bound preview and confirmation. Updated the import and invitation regression cases. Verification is pending.
+
+- Added UID profile compatibility across both portals and admin while preserving legacy selection transactions and invitation approval. Assignment records now drive relationship display. Updated [portal UI cases](src/app/pages/matches/matches.component.spec.ts), [admin integration cases](scripts/test-admin-service.mjs), and [selection rules cases](scripts/test-first-events.rules.mjs). Rollout and verification are pending.
+
+- Added the [V2 Excel importer](scripts/import-v2.mjs) with whole-workbook validation, private profile enrichment, Auth UID reuse and guarded recommendation replacement. Updated [import regression cases](scripts/import-emulator.test.mjs) for invalid workbooks, protected assignments, idempotency, and credential preservation. Operational verification is pending.
+
+- Added [transitional Firestore rules](firestore.rules) for UID profiles, migrated assignments, and private invitation history alongside the legacy portal flows. Updated the [mentor portal rules cases](scripts/test-mentor-portal.rules.mjs) for mixed-schema queries, revoked access, and private data boundaries. Verification and deployment are pending.
+
+- Implemented a separately confirmed [additive migration executor](scripts/migration-execute.mjs). It validates a fresh backup and live plan, resumes reserved Auth provisioning, and journals reversible Firestore changes. Operational rehearsal and rollout remain pending. See the [execution and rollback commands](docs/MIGRATION_PLAN.md#apply-and-resume).
+
+- Added a read-only local [recovery backup and cohort ט planner](scripts/migration-recovery.mjs). The commands export Firestore records and Auth metadata, validate the V2 workbook, and record conflicts and protected assignments without applying changes. The read-only dry run produces an all-mentor provisioning roster, UID migration operations, cohort ט enrichment, and review holds. No migration has been applied. See the [runbook](docs/FLOWS.md#local-backup-and-dry-run-commands).
+
 - My Mentor’s next steps reflect the current assignment’s invitation and portal access in English and Hebrew. Mentees use their existing assignment access. See the [dashboard case](src/app/pages/matches/matches.component.spec.ts).
 
 - My Mentor and My Mentee share the selected-profile layout, connection tags, and expandable details. My Mentee uses the existing saved language preference. Each page still loads its own role-specific data. See the [selected-profile layout](src/app/components/mentor-portal/selected-profile-layout.ts) and [My Mentee layout case](src/app/pages/my-mentee/my-mentee.component.spec.ts).

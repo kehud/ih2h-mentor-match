@@ -26,6 +26,9 @@ import {
 import { MenteeService } from '../../services/mentee.service';
 import { AuthService } from '../../services/auth.service';
 import { LanguageService } from '../../services/language.service';
+import { SHARED_EXTRA_SECTIONS, connectionTags, sharedSection, type SharedProfileFields } from '../../models/shared-mentee-profile.model';
+import { PortalContactComponent } from '../../components/mentor-portal/portal-contact';
+import { PortalLoadingOverlayComponent } from '../../components/mentor-portal/portal-loading-overlay';
 import { PortalHeaderComponent } from '../../components/mentor-portal/portal-header';
 import { PortalProfileComponent } from '../../components/mentor-portal/portal-profile';
 import { SelectedProfileLayoutComponent } from '../../components/mentor-portal/selected-profile-layout';
@@ -44,7 +47,7 @@ class MentorModalDirective implements AfterViewInit {
 @Component({
   selector: 'app-matches',
   standalone: true,
-  imports: [AsyncPipe, NgTemplateOutlet, PortalHeaderComponent, PortalProfileComponent, SelectedProfileLayoutComponent, MentorModalDirective],
+  imports: [AsyncPipe, NgTemplateOutlet, PortalContactComponent, PortalLoadingOverlayComponent, PortalHeaderComponent, PortalProfileComponent, SelectedProfileLayoutComponent, MentorModalDirective],
   templateUrl: './matches.component.html',
   styleUrls: ['../../components/mentor-portal/portal-page.scss', '../../components/mentor-portal/portal-tags.scss', './matches.component.scss', './my-mentor.scss']
 })
@@ -66,7 +69,7 @@ export class MatchesComponent {
     shareReplay({ bufferSize: 1, refCount: true })
   );
   private readonly menteeSession$ = this.menteeService.getMenteeSession().pipe(
-    tap(({ signedIn, mentee }) => {
+    tap(({ signedIn, mentee, assignment }) => {
       if (!signedIn) {
         this.pendingMentorSelection = null;
         this.showSelectionSuccess = false;
@@ -76,7 +79,7 @@ export class MatchesComponent {
         }
       }
 
-      const mentorKey = mentee?.selectedMentorKey;
+      const mentorKey = assignment?.id ?? mentee?.selectedMentorKey;
       if (this.savedMentorKey && this.savedMentorKey !== mentorKey) {
         this.showSelectionSuccess = false;
       }
@@ -94,16 +97,19 @@ export class MatchesComponent {
     connected: { heading: 'mentorConnectionHeading', message: 'mentorConnectionMessage' }
   } as const satisfies Record<RelationshipStatus, { heading: string; message: string }>;
   readonly viewState$ = combineLatest([this.matchesState$, this.menteeSession$]).pipe(
-    map(([{ matches, hasError }, { signedIn, mentee, relationshipStatus }]) => {
-      if (!signedIn) {
-        return null;
-      }
-      const mentorKey = mentee?.selectedMentorKey;
-      const selectedMatch = mentorKey
-        ? matches.find(match => match.id === mentee?.selectedMatchId && match.mentorKey === mentorKey)
-          ?? matches.find(match => match.mentorKey === mentorKey)
-        : undefined;
-      return { matches: mentorKey ? [] : matches.slice(0, 3), hasError, mentee, selectedMatch, relationshipStatus };
+    map(([{ matches, hasError }, { signedIn, mentee, assignment, sharedMentor, relationshipStatus }]) => {
+      if (!signedIn) return null;
+      const mentorKey = assignment?.id;
+      const matchId = assignment?.matchId ?? (mentorKey === mentee?.selectedMentorKey ? mentee?.selectedMatchId : undefined);
+      const eligible = matches.filter(match => match.mentorKey === mentorKey
+        && (!assignment?.mentorUid || !match.mentorUid || assignment.mentorUid === match.mentorUid));
+      const selectedMatch = matchId ? eligible.find(match => match.id === matchId)
+        : eligible.find(match => match.decision === 'selected') ?? eligible[0];
+      return {
+        matches: mentorKey ? [] : matches.slice(0, 3), hasError, mentee, mentorKey, selectedMatch,
+        sharedMentor,
+        relationshipStatus
+      };
     }),
     shareReplay({ bufferSize: 1, refCount: true })
   );
@@ -120,8 +126,6 @@ export class MatchesComponent {
   selectionMessage: 'unavailable' | 'alreadySelected' | 'feedbackActionLimit' | 'error' | null = null;
   private touchStart: { x: number; y: number } | null = null;
   private suppressDecisionClick = false;
-  private loadingStartedAt = Date.now();
-  private loadingTimeout: ReturnType<typeof setTimeout> | null = null;
   private swipeFeedbackTimeout: ReturnType<typeof setTimeout> | null = null;
   private visibleMatchIds: string[] = [];
   swipeTransition: 'outgoing-left' | 'outgoing-right' | 'incoming-left' | 'incoming-right' | null = null;
@@ -137,10 +141,6 @@ export class MatchesComponent {
       });
 
     this.destroyRef.onDestroy(() => {
-      if (this.loadingTimeout) {
-        clearTimeout(this.loadingTimeout);
-      }
-
       if (this.swipeFeedbackTimeout) {
         clearTimeout(this.swipeFeedbackTimeout);
       }
@@ -182,21 +182,11 @@ export class MatchesComponent {
       return;
     }
 
-    const remainingDuration = Math.max(0, 2500 - (Date.now() - this.loadingStartedAt));
-
-    this.loadingTimeout = setTimeout(() => {
-      this.isMatchesLoading = false;
-      this.resetMobileScrollPosition();
-    }, remainingDuration);
+    this.isMatchesLoading = false;
+    this.resetMobileScrollPosition();
   }
 
   retryMatches(): void {
-    if (this.loadingTimeout) {
-      clearTimeout(this.loadingTimeout);
-      this.loadingTimeout = null;
-    }
-
-    this.loadingStartedAt = Date.now();
     this.isMatchesLoading = true;
     this.resetMobileScrollPosition();
     this.refreshMatches$.next();
@@ -244,20 +234,32 @@ export class MatchesComponent {
     ];
   }
 
-  getLocalizedText(value: LegacyLocalizedField<string>): string {
-    return typeof value === 'string'
-      ? value
-      : value[this.languageService.language()] ?? value.en ?? value.he ?? '';
+  readonly sharedSection = sharedSection;
+  readonly connectionTags = connectionTags;
+
+  approvedDetails(profile: SharedProfileFields | null | undefined) {
+    if (!profile) return [];
+    const language = this.languageService.language();
+    return SHARED_EXTRA_SECTIONS.flatMap(section => {
+      const content = sharedSection(profile, section.key, language);
+      return content ? [{ key: section.key, label: section[language], content }] : [];
+    });
   }
 
-  getLocalizedArray(value: LegacyLocalizedField<string[]>): string[] {
+  getLocalizedText(value?: LegacyLocalizedField<string>): string {
+    return typeof value === 'string'
+      ? value
+      : value?.[this.languageService.language()] || value?.en || value?.he || '';
+  }
+
+  getLocalizedArray(value?: LegacyLocalizedField<string[]>): string[] {
     return Array.isArray(value)
       ? value
-      : value[this.languageService.language()] ?? value.en ?? value.he ?? [];
+      : [value?.[this.languageService.language()], value?.en, value?.he].find(items => items?.length) ?? [];
   }
 
   isFinalSelectionLocked(mentee: Mentee | null): boolean {
-    return Boolean(mentee?.selectedMentorKey) || (this.awaitingSavedSelection && !this.isFinalSelectionInProgress);
+    return Boolean(this.savedMentorKey || mentee?.selectedMentorKey || mentee?.selectedMatchId) || (this.awaitingSavedSelection && !this.isFinalSelectionInProgress);
   }
 
   dismissSelectionMessage(): void {

@@ -1,25 +1,68 @@
 <main class="matches-page">
-  <div class="matches-content" [class.is-loading]="isMatchesLoading || isLoggingOut">
   <header class="topbar" appPortalHeader home="/matches" [loggingOut]="isLoggingOut" (signOutRequested)="logout()"></header>
+  @let busy = isMatchesLoading || isLoggingOut;
+  <div appPortalLoadingOverlay [active]="busy"
+    [message]="languageService.t(isLoggingOut ? 'signingYouOut' : 'preparingMatches')">
 
   @if (viewState$ | async; as viewState) {
-    @if (viewState.mentee?.selectedMentorKey) {
+    @if (viewState.mentorKey) {
+      @let shared = viewState.sharedMentor;
+      @let mentor = viewState.selectedMatch;
+      @let locale = languageService.language();
+      @let name = shared?.displayName || mentor?.mentorDisplayName;
       <section class="my-mentor" appSelectedProfileLayout #myMentorLayout titleId="my-mentor-title"
-        [title]="languageService.t('myMentor')" [hasProfile]="!!viewState.selectedMatch" [focusableTitle]="true">
-        @if (viewState.selectedMatch; as mentor) {
-          @let reasons = getLocalizedArray(mentor.reasons);
+        [title]="languageService.t('myMentor')" [hasProfile]="!!name" [focusableTitle]="true">
+        @if (name) {
+          @let reasons = getLocalizedArray(mentor?.reasons);
+          @let details = approvedDetails(shared);
+          @let sharedReasons = shared && sharedSection(shared, 'matchReasons', locale);
+          @let overview = shared && (locale === 'he' ? shared.summaryHe || shared.summaryEn : shared.summaryEn || shared.summaryHe);
+          @let personal = shared && sharedSection(shared, 'personalBackground', locale);
+          @let background = shared && sharedSection(shared, 'professionalBackground', locale);
+          @let connections = shared && sharedSection(shared, 'sharedInterests', locale);
           <article appPortalProfile headingId="selected-mentor-name"
-            [label]="languageService.t('yourSelectedMentor')" [name]="mentor.mentorDisplayName"
-            [connections]="getConnectionAreas(mentor)" [hasDetails]="!!reasons.length">
-            <ng-container [ngTemplateOutlet]="mentorOverview" [ngTemplateOutletContext]="{ $implicit: mentor }" />
+            [label]="languageService.t('yourSelectedMentor')" [name]="name"
+            [connections]="connections ? connectionTags(connections) : mentor ? getConnectionAreas(mentor) : []" [hasDetails]="!!(reasons.length || sharedReasons || details.length)">
+            @if (!shared && mentor) {
+              <ng-container [ngTemplateOutlet]="mentorOverview" [ngTemplateOutletContext]="{ $implicit: mentor }" />
+            } @else {
+              @if (overview || getLocalizedText(mentor?.mentorBio); as bio) {
+                <p class="mentor-bio" dir="auto">{{ bio }}</p>
+              }
+              @if (personal) {
+                <section class="professional-background-section">
+                  <h3 class="mentor-section-label">{{ locale === 'he' ? 'רקע אישי' : 'Personal background' }}</h3>
+                  <p class="mentor-bio" dir="auto">{{ personal }}</p>
+                </section>
+              }
+              @if (background || getLocalizedText(mentor?.mentorProfessionalBackground); as professional) {
+                <section class="professional-background-section">
+                  <h3 class="mentor-section-label">{{ languageService.t('professionalBackground') }}</h3>
+                  <span class="background-text" dir="auto">{{ professional }}</span>
+                </section>
+              }
+            }
+            @if (shared?.email || shared?.phone) {
+              <section appPortalContact [email]="shared?.email" [phone]="shared?.phone"></section>
+            }
             <ng-container ngProjectAs="[portalProfileDetails]">
-              @if (reasons.length) {
+              @for (detail of details; track detail.key) {
+                <section>
+                  <h3 class="mentor-section-label">{{ detail.label }}</h3>
+                  <p class="mentor-bio" dir="auto">{{ detail.content }}</p>
+                </section>
+              }
+              @if (sharedReasons || reasons.length) {
                 <h3 class="mentor-section-label">{{ languageService.t('whyGoodFit') }}</h3>
-                <ul class="profile-reasons">
-                  @for (reason of reasons; track $index) {
-                    <li>{{ reason }}</li>
-                  }
-                </ul>
+                @if (sharedReasons) {
+                  <p class="mentor-bio" dir="auto">{{ sharedReasons }}</p>
+                } @else {
+                  <ul class="profile-reasons">
+                    @for (reason of reasons; track $index) {
+                      <li>{{ reason }}</li>
+                    }
+                  </ul>
+                }
               }
             </ng-container>
           </article>
@@ -133,20 +176,6 @@
       }
     }
   }
-  </div>
-
-  <div class="auth-transition-overlay" [class.is-hidden]="!isMatchesLoading" role="status" [attr.aria-hidden]="!isMatchesLoading">
-    <div>
-      <img class="auth-transition-logo" src="assets/ih2h-logo.png" alt="">
-      <strong>{{ languageService.t('preparingMatches') }}</strong>
-    </div>
-  </div>
-
-  <div class="auth-transition-overlay" [class.is-hidden]="!isLoggingOut" role="status" [attr.aria-hidden]="!isLoggingOut">
-    <div>
-      <img class="auth-transition-logo" src="assets/ih2h-logo.png" alt="">
-      <strong>{{ languageService.t('signingYouOut') }}</strong>
-    </div>
   </div>
 
   @if (pendingMentorSelection; as mentor) {

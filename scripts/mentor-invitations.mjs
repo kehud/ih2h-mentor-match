@@ -5,10 +5,11 @@ import { pathToFileURL } from 'node:url';
 import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
-import { findUser, generatePassword, initializeScriptFirebase, privatePath } from './firebase-script-utils.mjs';
+import { findUser, generatePassword, initializeScriptFirebase, mentorIdentityCompatible, privatePath } from './firebase-script-utils.mjs';
 import { createGmailTransport } from './email/gmail.mjs';
 import { encodeMessage, mailbox } from './email/message.mjs';
 import { createSetupLinkGenerator } from './email/password-setup-link.mjs';
+import { isApprovedProfile } from './approved-profile.mjs';
 import { mentorInvitation } from './email/mentor-invitation.mjs';
 
 const leaseMs = 10 * 60 * 1000;
@@ -22,25 +23,6 @@ function requireState(condition, message) {
 
 function matchesAssignment(a, job) {
   return a?.menteeUid === job.menteeUid && a.assignedAt instanceof Timestamp && a.assignedAt.isEqual(job.assignedAt);
-}
-
-const sharedTextFields = [
-  'summaryEn', 'summaryHe', 'personalBackground', 'professionalBackground',
-  'goals', 'interests', 'hobbies', 'matchReasons', 'sharedInterests'
-];
-const sharedProfileKeys = new Set([
-  'menteeUid', 'assignedAt', 'approvedAt', 'displayName', 'email', 'phone', ...sharedTextFields
-]);
-
-function isApprovedProfile(profile, job) {
-  return matchesAssignment(profile, job)
-    && Object.keys(profile).every(key => sharedProfileKeys.has(key))
-    && typeof profile.displayName === 'string' && profile.displayName.trim() && profile.displayName.length <= 200
-    && (!('approvedAt' in profile) || profile.approvedAt instanceof Timestamp)
-    && sharedTextFields.every(key => !(key in profile) || (typeof profile[key] === 'string' && profile[key].length <= 2000))
-    && (!('email' in profile) || (typeof profile.email === 'string' && profile.email.length <= 254
-        && /^[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(profile.email)))
-    && (!('phone' in profile) || (typeof profile.phone === 'string' && /^\+[1-9][0-9]{7,14}$/.test(profile.phone)));
 }
 
 export function isRetryable(job, time = Date.now()) {
@@ -70,11 +52,11 @@ async function loadContext(db, tx, ref) {
       'Resend must refer to a successful invitation for this assignment and recipient.');
   }
   const shared = profile.data();
-  requireState(isApprovedProfile(shared, job), 'Approved shared profile is missing or stale.');
+  requireState(isApprovedProfile(shared, a.data()), 'Approved shared profile is missing or stale.');
   requireState(mailbox(mentor.get('mentorEmail')) === mailbox(job.recipient), 'Mentor address changed.');
   const mentorName = mentor.get('mentorFullName');
   return {
-    job, assignment,
+    job, assignment, mentorUid: a.get('mentorUid'),
     mentorFirstName: typeof mentorName === 'string' ? mentorName.trim().split(/\s+/, 1)[0] : undefined,
     menteeDisplayName: shared.displayName
   };
@@ -111,12 +93,6 @@ async function verifyRole(db, tx, uid, job, reservedUid) {
   return { user, binding, fresh };
 }
 
-function verifyIdentity(account, email) {
-  requireState(account.email && mailbox(account.email) === email && !account.disabled
-    && !Object.keys(account.customClaims ?? {}).length && account.providerData.length === 1
-    && account.providerData[0].providerId === 'password', 'Incompatible Auth account.');
-}
-
 export async function deliverInvitation({ db, auth, id, from, prepare, generateLink }) {
   const ref = db.collection('mentorInvitations').doc(id);
   const attempt = randomUUID();
@@ -137,10 +113,11 @@ export async function deliverInvitation({ db, auth, id, from, prepare, generateL
     const existing = await findUser(auth, email);
     requireState(!job.resendOf || existing, 'Cannot resend to a missing mentor Auth account.');
     const uid = existing?.uid ?? reservedUid;
-    if (existing) verifyIdentity(existing, email);
+    if (existing) requireState(mentorIdentityCompatible(existing, email), 'Incompatible Auth account.');
     const currentContext = async tx => {
       const context = await loadContext(db, tx, ref);
       requireState(context.job.attempt === attempt && context.job.state === 'preparing', 'Preparation claim changed.');
+      requireState(context.mentorUid === undefined || context.mentorUid === uid, 'Assignment mentor UID changed.');
       return context;
     };
     await db.runTransaction(async tx => {
@@ -151,7 +128,7 @@ export async function deliverInvitation({ db, auth, id, from, prepare, generateL
       requireState(!job.resendOf || !role.fresh, 'Cannot resend without the existing mentor binding.');
     });
     if (!existing) await auth.createUser({ uid, email, password: generatePassword() });
-    verifyIdentity(await auth.getUser(uid), email);
+    requireState(mentorIdentityCompatible(await auth.getUser(uid), email), 'Incompatible Auth account.');
     await db.runTransaction(async tx => {
       await currentContext(tx);
       const { fresh, user, binding } = await verifyRole(db, tx, uid, job, reservedUid);
@@ -163,14 +140,14 @@ export async function deliverInvitation({ db, auth, id, from, prepare, generateL
 
     const setupLink = await generateLink({ email });
     const messageId = `mentor-${id}@mentor-mentee-mvp.web.app`;
-    verifyIdentity(await auth.getUser(uid), email);
+    requireState(mentorIdentityCompatible(await auth.getUser(uid), email), 'Incompatible Auth account.');
     const raw = await db.runTransaction(async tx => {
       const { assignment, mentorFirstName, menteeDisplayName } = await currentContext(tx);
       const { fresh } = await verifyRole(db, tx, uid, job, reservedUid);
       requireState(!fresh, 'Mentor binding removed.');
       const message = mentorInvitation({ mentorFirstName, menteeDisplayName, setupLink });
       const raw = encodeMessage({ ...message, from, to: email, messageId });
-      transition(tx, ref, assignment, 'sending', { dispatchAt: now(), messageId, sender: mailbox(from) });
+      transition(tx, ref, assignment, 'sending', { dispatchAt: now(), messageId, recipientUid: uid, sender: mailbox(from) });
       return raw;
     });
     dispatching = true;

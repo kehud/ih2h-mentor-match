@@ -1,6 +1,3 @@
-import { Timestamp } from 'firebase/firestore';
-import type { MentorAssignment } from './admin.model';
-
 export const SHARED_PROFILE_SECTIONS = [
   { key: 'summaryEn', en: 'Overview (English)', he: 'סקירה' },
   { key: 'summaryHe', en: 'Overview (Hebrew)', he: 'סקירה' },
@@ -19,7 +16,7 @@ export const SHARED_EXTRA_SECTIONS = SHARED_PROFILE_SECTIONS.filter(({ key }) =>
 
 type SectionKey = typeof SHARED_PROFILE_SECTIONS[number]['key'];
 type LocalizedKey = Exclude<SectionKey, 'summaryEn' | 'summaryHe'>;
-export type SharedProfileFields = { displayName: string; email?: string; phone?: string }
+export type SharedProfileFields = { displayName: string; email?: string; phone?: string; cohort?: string; languages?: string[] }
   & Partial<Record<SectionKey | `${LocalizedKey}${'En' | 'He'}`, string>>;
 
 export function sharedSection(profile: SharedProfileFields, key: SectionKey, language: 'en' | 'he'): string | undefined {
@@ -30,15 +27,6 @@ export function sharedSection(profile: SharedProfileFields, key: SectionKey, lan
 
 export function connectionTags(value?: string): string[] {
   return value?.split(/\r?\n/).map(item => item.trim()).filter(Boolean) ?? [];
-}
-
-export function approvedMentorProfile(assignment: MentorAssignment, value: unknown): SharedProfileFields | null {
-  if (!value || typeof value !== 'object' || !assignment.mentorUid) return null;
-  const profile = value as Record<string, unknown>;
-  if (profile['mentorUid'] !== assignment.mentorUid || profile['menteeUid'] !== assignment.menteeUid
-    || !(profile['approvedAt'] instanceof Timestamp) || !(assignment.assignedAt instanceof Timestamp)
-    || !(profile['assignedAt'] instanceof Timestamp) || !profile['assignedAt'].isEqual(assignment.assignedAt)) return null;
-  return sharedProfileFields(profile);
 }
 
 export const SHARED_EMAIL = /^[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;

@@ -8,7 +8,7 @@ import {
 
 const testEmail = 'ehudkakun@hotmail.com';
 const idPrefix = 'synthetic-welcome-email-e2e-20261203-';
-const selectionFields = ['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'];
+const selectionFields = ['selection'];
 const testProfileFields = [...selectionFields, 'firstSelectionAt', 'feedbackActionCount'];
 const bilingual = (en, he) => ({ en, he });
 const mentors = [
@@ -80,7 +80,7 @@ const lists = value => bilingual([value.en], [value.he]);
 
 async function readFixture(transaction, db) {
   const [accountDocs, matches, relatedMatches, directory, assignments, ownedAssignments] = await Promise.all([
-    transaction.getAll(db.doc('users/' + liveTestUid), db.doc('mentees/' + liveTestUid)),
+    transaction.getAll(db.doc('users/' + liveTestUid), db.doc('menteeProfiles/' + liveTestUid)),
     transaction.getAll(...mentors.map(mentor => db.doc('matches/' + mentor.matchId))),
     transaction.get(db.collection('matches').where('mentorKey', 'in', keys)),
     transaction.getAll(...keys.map(key => db.doc('adminMentors/' + key))),
@@ -95,7 +95,7 @@ async function readFixture(transaction, db) {
     const match = matches[index];
     const contact = directory[index];
     const assignment = assignments[index];
-    if ((match.exists && (match.get('menteeId') !== liveTestUid || match.get('mentorKey') !== mentor.mentorKey
+    if ((match.exists && (match.get('menteeUid') !== liveTestUid || match.get('mentorKey') !== mentor.mentorKey
       || match.get('rank') !== mentor.rank))
       || (contact.exists && (contact.get('mentorEmail') !== mentor.mentorEmail || contact.get('mentorFullName') !== mentor.name))
       || (assignment.exists && assignment.get('menteeUid') !== liveTestUid)) {
@@ -106,7 +106,7 @@ async function readFixture(transaction, db) {
     throw new Error('A synthetic mentor key is referenced outside the fixture.');
   }
 
-  return { profile, matches, directory, assignments, ownedAssignments };
+  return { profile: role, matches, directory, assignments, ownedAssignments };
 }
 
 function createFixture(transaction, fixture, ownedMatches) {
@@ -119,7 +119,7 @@ function createFixture(transaction, fixture, ownedMatches) {
   for (const [index, mentor] of mentors.entries()) {
     transaction.create(directory[index].ref, { mentorFullName: mentor.name, mentorEmail: mentor.mentorEmail });
     transaction.create(matches[index].ref, {
-      menteeId: liveTestUid,
+      menteeUid: liveTestUid,
       mentorKey: mentor.mentorKey,
       rank: mentor.rank,
       matchScore: mentor.score,
@@ -137,8 +137,8 @@ function createFixture(transaction, fixture, ownedMatches) {
 
 function cleanupFixture(transaction, fixture, ownedMatches) {
   const { profile, matches, directory, assignments, ownedAssignments } = fixture;
-  const selectedId = profile.get('selectedMatchId');
-  const selectedKey = profile.get('selectedMentorKey');
+  const selectedId = profile.get('selection.matchId');
+  const selectedKey = profile.get('selection.mentorKey');
   const byId = mentors.find(mentor => mentor.matchId === selectedId);
   const byKey = mentors.find(mentor => mentor.mentorKey === selectedKey);
   const hasFixtureSelection = Boolean(byId || byKey);
@@ -190,7 +190,7 @@ async function main() {
           id: match.id, rank: match.get('rank'), name: match.get('mentorDisplayName'), decision: match.get('decision')
         })), assignments: fixture.assignments.filter(doc => doc.exists).length };
       }
-      const ownedMatches = await transaction.get(db.collection('matches').where('menteeId', '==', liveTestUid));
+      const ownedMatches = await transaction.get(db.collection('matches').where('menteeUid', '==', liveTestUid));
       if (action === 'cleanup') return cleanupFixture(transaction, fixture, ownedMatches);
       createFixture(transaction, fixture, ownedMatches);
       return { createdMatches: mentors.length, createdMentors: mentors.length };

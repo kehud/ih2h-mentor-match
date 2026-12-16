@@ -2,7 +2,7 @@
   <header class="topbar" appPortalHeader home="/matches" [loggingOut]="isLoggingOut" (signOutRequested)="logout()"></header>
   @let busy = isMatchesLoading || isLoggingOut;
   <div appPortalLoadingOverlay [active]="busy"
-    [message]="languageService.t(isLoggingOut ? 'signingYouOut' : 'preparingMatches')">
+    [message]="loadingMessage">
 
   @if (viewState$ | async; as viewState) {
     @if (viewState.mentorKey) {
@@ -41,6 +41,12 @@
                   <span class="background-text" dir="auto">{{ professional }}</span>
                 </section>
               }
+            }
+            @if (shared?.cohort; as cohort) {
+              <p class="mentor-bio">{{ locale === 'he' ? 'מחזור' : 'Cohort' }} · <bdi>{{ cohort }}</bdi></p>
+            }
+            @if (shared?.languages?.length) {
+              <p class="mentor-bio">{{ locale === 'he' ? 'שפות' : 'Languages' }} · <bdi>{{ shared?.languages?.join(', ') }}</bdi></p>
             }
             @if (shared?.email || shared?.phone) {
               <section appPortalContact [email]="shared?.email" [phone]="shared?.phone"></section>

@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, DestroyRef, Directive, ElementRef, inject, viewChild } from '@angular/core';
+import { AfterViewInit, Component, DestroyRef, Directive, ElementRef, inject, signal, viewChild } from '@angular/core';
 import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -68,8 +68,10 @@ export class MatchesComponent {
     )),
     shareReplay({ bufferSize: 1, refCount: true })
   );
+  private readonly assignmentState = signal<'unknown' | 'unselected' | 'assigned'>('unknown');
   private readonly menteeSession$ = this.menteeService.getMenteeSession().pipe(
-    tap(({ signedIn, mentee, assignment }) => {
+    tap(({ signedIn, mentee, assignment, assignmentState }) => {
+      this.assignmentState.set(assignmentState);
       if (!signedIn) {
         this.pendingMentorSelection = null;
         this.showSelectionSuccess = false;
@@ -145,6 +147,16 @@ export class MatchesComponent {
         clearTimeout(this.swipeFeedbackTimeout);
       }
     });
+  }
+
+  get loadingMessage(): string {
+    if (this.isLoggingOut) return this.languageService.t('signingYouOut');
+    if (this.authService.currentRole === 'mentee') {
+      const assignmentState = this.assignmentState();
+      if (assignmentState === 'assigned') return this.languageService.t('loadingMentorProfile');
+      if (assignmentState === 'unselected') return this.languageService.t('preparingMatches');
+    }
+    return this.languageService.t('loadingProfile');
   }
 
   getActiveMatch(matches: Match[]): Match | null {

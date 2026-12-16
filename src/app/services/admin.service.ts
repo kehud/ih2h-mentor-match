@@ -27,7 +27,7 @@ import {
 } from '../models/admin.model';
 import { Match, matchBelongsTo } from '../models/match.model';
 
-import { mergeMenteeProfile, profileText, type RoleProfile } from '../models/mentee.model';
+import { canonicalMentee, profileText, type MenteeAccount, type RoleProfile } from '../models/mentee.model';
 
 export function normalizeAdminCohort(cohort: unknown): string | null {
   return typeof cohort === 'string' ? cohort.trim() || null : null;
@@ -58,29 +58,33 @@ export class AdminService {
   ): Promise<string> {
     const assignedAt = mentor.assignedAt;
     const recipient = mentee.mentorEmail;
-    if (!this.isLocalOperatorUI() || !(assignedAt instanceof Timestamp) || !recipient) {
+    if (!this.isLocalOperatorUI() || !(assignedAt instanceof Timestamp) || !recipient || !mentor.mentorUid) {
       throw new Error('Refresh and check the assignment and invitation recipient.');
     }
     const profileRef = doc(this.firestore, 'mentorSharedProfiles', mentor.id);
-    const job = doc(collection(this.firestore, 'mentorInvitations'));
+    const job = doc(collection(this.firestore, 'invitations'));
     await runTransaction(this.firestore, async transaction => {
       const assignmentRef = doc(this.firestore, 'mentorAssignments', mentor.id);
       const [profile, assignment] = await Promise.all([transaction.get(profileRef), transaction.get(assignmentRef)]);
       const currentAt: unknown = assignment.get('assignedAt');
-      if (assignment.get('menteeUid') !== mentee.id || !(currentAt instanceof Timestamp) || !currentAt.isEqual(assignedAt)) {
+      if (assignment.get('mentorUid') !== mentor.mentorUid || assignment.get('menteeUid') !== mentee.id || !(currentAt instanceof Timestamp) || !currentAt.isEqual(assignedAt)) {
         throw new Error('The active assignment changed. Refresh and try again.');
       }
       const prior: unknown = profile.get('assignedAt');
       const now = serverTimestamp();
       if (profile.get('menteeUid') !== mentee.id || !(prior instanceof Timestamp) || !prior.isEqual(assignedAt)) {
         // Only the existing account name may be copied. Never fall back to the login email.
-        const legacy = await transaction.get(doc(this.firestore, 'mentees', mentee.id));
-        const displayName = [legacy.get('firstName'), legacy.get('lastName')].filter(Boolean).join(' ');
-        if (!displayName.trim() || displayName.includes('@')) throw new Error('The mentee has no shareable display name.');
+        const canonical = await transaction.get(doc(this.firestore, 'menteeProfiles', mentee.id));
+        const displayName = canonical.get('displayName')
+          || [canonical.get('firstName'), canonical.get('lastName')].filter(Boolean).join(' ');
+        if (canonical.get('uid') !== mentee.id || typeof displayName !== 'string'
+            || !displayName.trim() || displayName.includes('@')) {
+          throw new Error('The mentee has no shareable display name.');
+        }
         transaction.set(profileRef, { displayName, menteeUid: mentee.id, assignedAt, approvedAt: now });
       }
       transaction.set(job, {
-        mentorKey: mentor.id, menteeUid: mentee.id, assignedAt, recipient,
+        kind: 'mentor', dispatchable: true, mentorKey: mentor.id, menteeUid: mentee.id, assignedAt, recipient,
         approvedBy: uid, approvedAt: now, state: 'approved', ...(resendOf ? { resendOf } : {})
       });
       transaction.update(assignmentRef, {
@@ -91,8 +95,7 @@ export class AdminService {
   }
 
   async getDashboard(): Promise<AdminDashboard> {
-    const [menteesSnapshot, assignmentsSnapshot, mentorsSnapshot, usersSnapshot, matchesSnapshot] = await Promise.all([
-      getDocs(collection(this.firestore, 'mentees')),
+    const [assignmentsSnapshot, mentorsSnapshot, usersSnapshot, matchesSnapshot] = await Promise.all([
       getDocs(collection(this.firestore, 'mentorAssignments')),
       getDocs(collection(this.firestore, 'adminMentors')),
       getDocs(query(collection(this.firestore, 'users'), where('role', 'in', ['admin', 'mentee']))),
@@ -104,9 +107,7 @@ export class AdminService {
         .filter(document => document.data()['role'] === 'admin')
         .map(document => document.id)
     );
-    const legacyMentees = menteesSnapshot.docs
-      .map(document => ({ id: document.id, ...document.data() } as AdminMentee))
-      .filter(mentee => !adminUserIds.has(mentee.id));
+    const menteeUsers = usersSnapshot.docs.filter(document => document.get('role') === 'mentee');
     const assignments = assignmentsSnapshot.docs
       .map(document => ({ ...document.data(), id: document.id } as MentorAssignment));
     const assignmentKeysByMentee = new Map<string, string[]>();
@@ -116,7 +117,7 @@ export class AdminService {
       assignmentKeysByMentee.set(assignment.menteeUid, keys);
     }
     const mentors = mentorsSnapshot.docs
-      .map(document => ({ id: document.id, ...document.data() } as AdminMentor));
+      .map(document => ({ id: document.id, mentorEmail: profileText(document.get('mentorEmail')) }));
     const matches = matchesSnapshot.docs.map(document => ({ ...document.data(), id: document.id } as Match));
     const mentorUids = new Map<string, Set<string>>();
     for (const item of [...matches.map(match => ({ ...match, id: match.mentorKey })), ...assignments]) {
@@ -126,24 +127,23 @@ export class AdminService {
       mentorUids.set(item.id, uids);
     }
     const [menteeProfiles, mentorProfiles] = await Promise.all([
-      this.readRoleProfiles('menteeProfiles', legacyMentees.map(mentee => mentee.id)),
+      this.readRoleProfiles('menteeProfiles', menteeUsers.map(mentee => mentee.id)),
       this.readRoleProfiles('mentorProfiles', [
         ...assignments.flatMap(assignment => assignment.mentorUid ? [assignment.mentorUid] : []),
         ...[...mentorUids.values()].flatMap(uids => uids.size === 1 ? [...uids] : [])
       ])
     ]);
-    const mentees = legacyMentees.map(mentee => ({
-      ...mergeMenteeProfile(mentee, menteeProfiles.get(mentee.id)),
-      id: mentee.id,
-      email: profileText(usersById.get(mentee.id)?.['email']) ?? mentee.email
+    const mentees = menteeUsers.map(user => ({
+      ...canonicalMentee(user.data() as MenteeAccount, menteeProfiles.get(user.id)),
+      id: user.id
     }));
     const menteesById = new Map(mentees.map(mentee => [mentee.id, mentee]));
     const activeMatchCounts = new Map<string, number>();
     const activeMatchCountsByCohort = new Map<string, Map<string | null, number>>();
     matches.forEach(match => {
-      if (match.mentorKey && matchBelongsTo(match, match.menteeId) && !adminUserIds.has(match.menteeId)) {
+      if (match.mentorKey && matchBelongsTo(match, match.menteeUid) && !adminUserIds.has(match.menteeUid)) {
         activeMatchCounts.set(match.mentorKey, (activeMatchCounts.get(match.mentorKey) ?? 0) + 1);
-        const mentee = menteesById.get(match.menteeId);
+        const mentee = menteesById.get(match.menteeUid);
         if (mentee) {
           const cohort = normalizeAdminCohort(mentee.cohort);
           const counts = activeMatchCountsByCohort.get(match.mentorKey) ?? new Map<string | null, number>();
@@ -153,20 +153,23 @@ export class AdminService {
       }
     });
     const assignmentsByMentorKey = new Map(assignments.map(assignment => [assignment.id, assignment]));
-    const mentorsByKey = new Map<string, AdminMentor>(mentors.map(mentor => {
-      const uids = mentorUids.get(mentor.id);
-      const mentorUid = assignmentsByMentorKey.get(mentor.id)?.mentorUid ?? (uids?.size === 1 ? [...uids][0] : undefined);
+    const emailByKey = new Map(mentors.map(mentor => [mentor.id, mentor.mentorEmail]));
+    const mentorsByKey = new Map<string, AdminMentor>([...mentorUids].map(([key, uids]) => {
+      const mentorUid = uids.size === 1 ? [...uids][0] : undefined;
       const canonical = mentorUid ? mentorProfiles.get(mentorUid) : undefined;
-      return [mentor.id, { ...mentor, mentorUid,
-        mentorFullName: profileText(canonical?.displayName) ?? mentor.mentorFullName }];
+      return [key, { id: key, mentorUid, mentorEmail: emailByKey.get(key),
+        mentorFullName: profileText(canonical?.displayName) }];
     }));
+    for (const mentor of mentors) {
+      if (!mentorsByKey.has(mentor.id)) mentorsByKey.set(mentor.id, mentor);
+    }
     const matchesById = new Map(matches.map(match => [match.id, match]));
-    const legacyLocks = new Map<string, Set<string>>();
+    const selectionLocks = new Map<string, Set<string>>();
     function reserveMentor(key: string | undefined, uid: string): void {
       if (!key) return;
-      const owners = legacyLocks.get(key) ?? new Set<string>();
+      const owners = selectionLocks.get(key) ?? new Set<string>();
       owners.add(uid);
-      legacyLocks.set(key, owners);
+      selectionLocks.set(key, owners);
     }
     for (const mentee of mentees) {
       reserveMentor(mentee.selectedMentorKey, mentee.id);
@@ -174,9 +177,9 @@ export class AdminService {
       if (match && matchBelongsTo(match, mentee.id)) reserveMentor(match.mentorKey, mentee.id);
     }
     for (const match of matches) {
-      if (match.decision === 'selected' && !adminUserIds.has(match.menteeId)) reserveMentor(match.mentorKey, match.menteeId);
+      if (match.decision === 'selected' && !adminUserIds.has(match.menteeUid)) reserveMentor(match.mentorKey, match.menteeUid);
     }
-    const visibleMentorKeys = new Set([...activeMatchCounts.keys(), ...assignmentsByMentorKey.keys(), ...legacyLocks.keys()]);
+    const visibleMentorKeys = new Set([...activeMatchCounts.keys(), ...assignmentsByMentorKey.keys(), ...selectionLocks.keys()]);
     const selectedCount = mentees.filter(mentee =>
       assignmentKeysByMentee.has(mentee.id) || !!mentee.selectedMentorKey).length;
     const rows = [...mentees]
@@ -187,16 +190,18 @@ export class AdminService {
         const assignment = activeKey ? assignmentsByMentorKey.get(activeKey) : undefined;
         const mentorKey = activeKey ?? mentee.selectedMentorKey;
         const mentor = mentorKey ? mentorsByKey.get(mentorKey) : undefined;
-        const candidate = assignment?.matchId ? matchesById.get(assignment.matchId) : undefined;
-        const selectedMatch = candidate && matchBelongsTo(candidate, mentee.id) && candidate.mentorKey === activeKey
+        const matchId = assignment?.matchId
+          ?? (mentorKey === mentee.selectedMentorKey ? mentee.selectedMatchId : undefined);
+        const candidate = matchId ? matchesById.get(matchId) : undefined;
+        const selectedMatch = candidate && matchBelongsTo(candidate, mentee.id) && candidate.mentorKey === mentorKey
           ? candidate : undefined;
 
         return {
           ...mentee,
           selectedMentorKey: mentorKey,
-          selectedMatchId: assignment?.matchId ?? (activeKey && activeKey !== mentee.selectedMentorKey ? undefined : mentee.selectedMatchId),
-          selectedMentorRank: selectedMatch?.rank ?? (activeKey && activeKey !== mentee.selectedMentorKey ? undefined : mentee.selectedMentorRank),
-          selectedAt: assignment?.assignedAt ?? (activeKey && activeKey !== mentee.selectedMentorKey ? undefined : mentee.selectedAt),
+          selectedMatchId: matchId,
+          selectedMentorRank: selectedMatch?.rank,
+          selectedAt: assignment?.assignedAt,
           mentorName: mentor?.mentorFullName ?? null,
           mentorEmail: mentor?.mentorEmail ?? null,
           lastLoginAt: usersById.get(mentee.id)?.['lastLoginAt'],
@@ -210,18 +215,18 @@ export class AdminService {
       .sort((a, b) => (profileText(a.mentorFullName) ?? a.id).localeCompare(profileText(b.mentorFullName) ?? b.id))
       .map((mentor): AdminMentorRow => {
         const assignment = assignmentsByMentorKey.get(mentor.id);
-        const legacySelectionMenteeUids = [...(legacyLocks.get(mentor.id) ?? [])];
+        const selectionMenteeUids = [...(selectionLocks.get(mentor.id) ?? [])];
         const assignedMenteeUid = assignment?.menteeUid
-          ?? (legacySelectionMenteeUids.length === 1 ? legacySelectionMenteeUids[0] : null);
+          ?? (selectionMenteeUids.length === 1 ? selectionMenteeUids[0] : null);
         const assignedMentee = assignedMenteeUid ? menteesById.get(assignedMenteeUid) : undefined;
 
         return {
           ...mentor,
           activeMatchCount: activeMatchCounts.get(mentor.id) ?? 0,
           activeMatchCountsByCohort: activeMatchCountsByCohort.get(mentor.id) ?? new Map(),
-          assignmentStatus: assignment || legacySelectionMenteeUids.length ? 'assigned' : 'available',
+          assignmentStatus: assignment || selectionMenteeUids.length ? 'assigned' : 'available',
           assignedMenteeUid,
-          legacySelectionMenteeUids,
+          selectionMenteeUids,
           assignedMatchId: assignment?.matchId,
           connectedMenteeUid: assignment?.assignedAt instanceof Timestamp
             && assignment.portalAssignmentAt instanceof Timestamp
@@ -268,10 +273,10 @@ export class AdminService {
     matchDetailsById: Map<string, Pick<Match, 'reasons' | 'matchedAreas'>>;
   }> {
     const menteeMatches = this.cachedMatches !== null
-      ? this.cachedMatches.filter(match => match.menteeId === menteeUid)
+      ? this.cachedMatches.filter(match => match.menteeUid === menteeUid)
       : (await getDocs(query(
           collection(this.firestore, 'matches'),
-          where('menteeId', '==', menteeUid)
+          where('menteeUid', '==', menteeUid)
         ))).docs.map(document => ({ ...document.data(), id: document.id } as Match));
     const mentorsByKey = new Map(mentorRows.map(mentor => [mentor.id, mentor]));
 
@@ -320,42 +325,35 @@ export class AdminService {
       return;
     }
 
-    const menteeRef = doc(this.firestore, 'mentees', menteeUid);
+    const userRef = doc(this.firestore, 'users', menteeUid);
     const assignmentRef = doc(this.firestore, 'mentorAssignments', match.mentorKey);
 
-    const [currentAssignments, legacySelections, mentorMatches] = await Promise.all([
+    const [currentAssignments, selections, mentorMatches] = await Promise.all([
       getDocsFromServer(query(collection(this.firestore, 'mentorAssignments'), where('menteeUid', '==', menteeUid), limit(1))),
-      getDocsFromServer(query(collection(this.firestore, 'mentees'), where('selectedMentorKey', '==', match.mentorKey), limit(1))),
+      getDocsFromServer(query(collection(this.firestore, 'users'), where('role', '==', 'mentee'))),
       getDocsFromServer(query(collection(this.firestore, 'matches'), where('mentorKey', '==', match.mentorKey)))
     ]);
     if (!currentAssignments.empty) throw new Error('This mentee already has an assigned mentor.');
-    if (!legacySelections.empty || mentorMatches.docs.some(document => document.get('decision') === 'selected')) {
-      throw new Error('This mentor has a saved selection that must be reconciled first.');
-    }
-    const matchIds = mentorMatches.docs.map(document => document.id);
-    const selectedMatchPointers: ReturnType<typeof getDocsFromServer>[] = [];
-    for (let index = 0; index < matchIds.length; index += 10) {
-      selectedMatchPointers.push(getDocsFromServer(query(collection(this.firestore, 'mentees'),
-        where('selectedMatchId', 'in', matchIds.slice(index, index + 10)), limit(1))));
-    }
-    if ((await Promise.all(selectedMatchPointers)).some(snapshot => !snapshot.empty)) {
+    const matchIds = new Set(mentorMatches.docs.map(document => document.id));
+    if (mentorMatches.docs.some(document => document.get('decision') === 'selected')
+        || selections.docs.some(document => document.get('selection.mentorKey') === match.mentorKey
+          || matchIds.has(document.get('selection.matchId')))) {
       throw new Error('This mentor has a saved selection that must be reconciled first.');
     }
 
     await runTransaction(this.firestore, async transaction => {
-      const [matchSnapshot, menteeSnapshot, assignmentSnapshot] = await Promise.all([
+      const [matchSnapshot, assignmentSnapshot, userSnapshot] = await Promise.all([
         transaction.get(matchRef),
-        transaction.get(menteeRef),
-        transaction.get(assignmentRef)
+        transaction.get(assignmentRef),
+        transaction.get(userRef)
       ]);
-      const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeId' | 'menteeUid' | 'mentorUid' | 'mentorKey' | 'rank' | 'decision'> | undefined;
-      const mentee = menteeSnapshot.data() as AdminMentee | undefined;
+      const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeUid' | 'mentorUid' | 'mentorKey' | 'rank' | 'decision'> | undefined;
 
       if (!storedMatch || !matchBelongsTo(storedMatch, menteeUid) || storedMatch.mentorKey !== match.mentorKey) {
         throw new Error('The match no longer belongs to this mentee.');
       }
 
-      if (mentee?.selectedMentorKey || mentee?.selectedMatchId || storedMatch.decision === 'selected') {
+      if (userSnapshot.get('selection') !== undefined || storedMatch.decision === 'selected') {
         throw new Error('This mentee already has a selected mentor.');
       }
 
@@ -366,12 +364,9 @@ export class AdminService {
       const selectedAt = serverTimestamp();
       transaction.set(assignmentRef, { menteeUid, assignedAt: selectedAt, matchId: match.id,
         ...(storedMatch.mentorUid ? { mentorUid: storedMatch.mentorUid } : {}) });
-      transaction.update(menteeRef, {
-        selectedMatchId: match.id,
-        selectedMentorKey: match.mentorKey,
-        selectedMentorRank: storedMatch.rank,
-        selectedAt,
-        ...(mentee && 'firstSelectionAt' in mentee ? {} : { firstSelectionAt: selectedAt })
+      transaction.update(userRef, {
+        selection: { matchId: match.id, mentorKey: match.mentorKey },
+        ...(userSnapshot.get('firstSelectionAt') === undefined ? { firstSelectionAt: selectedAt } : {})
       });
       transaction.update(matchRef, { decision: 'selected' });
     });
@@ -383,30 +378,29 @@ export class AdminService {
     match: Pick<AdminTopMatch, 'id' | 'mentorKey'>
   ): Promise<void> {
     const matchRef = doc(this.firestore, 'matches', match.id);
-    const menteeRef = doc(this.firestore, 'mentees', menteeUid);
+    const userRef = doc(this.firestore, 'users', menteeUid);
     const assignmentRef = doc(this.firestore, 'mentorAssignments', match.mentorKey);
 
     await runTransaction(this.firestore, async transaction => {
-      const [matchSnapshot, menteeSnapshot, assignmentSnapshot] = await Promise.all([
+      const [matchSnapshot, assignmentSnapshot, userSnapshot] = await Promise.all([
         transaction.get(matchRef),
-        transaction.get(menteeRef),
-        transaction.get(assignmentRef)
+        transaction.get(assignmentRef),
+        transaction.get(userRef)
       ]);
-      const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeId' | 'menteeUid' | 'mentorKey' | 'decision'> | undefined;
-      const mentee = menteeSnapshot.data() as Pick<AdminMentee, 'selectedMatchId' | 'selectedMentorKey'> | undefined;
+      const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeUid' | 'mentorKey' | 'decision'> | undefined;
 
       if (!storedMatch || !matchBelongsTo(storedMatch, menteeUid) || storedMatch.mentorKey !== match.mentorKey) {
         throw new Error('The match has changed or no longer belongs to this mentee. Refresh and try again.');
       }
 
-      if (!mentee) {
+      if (!userSnapshot.exists()) {
         throw new Error('This mentee no longer exists. Refresh and try again.');
       }
 
+      const lock = userSnapshot.get('selection');
       if (
-        storedMatch.decision === 'selected'
-        || mentee.selectedMatchId === match.id
-        || mentee.selectedMentorKey === match.mentorKey
+        lock?.matchId === match.id || lock?.mentorKey === match.mentorKey
+        || storedMatch.decision === 'selected'
         || assignmentSnapshot.exists()
       ) {
         throw new Error('Cannot remove this match: the mentor is already selected or assigned. Clear the selection or assignment first.');
@@ -430,26 +424,26 @@ export class AdminService {
     match: Pick<AdminTopMatch, 'id' | 'mentorKey'>
   ): Promise<void> {
     const matchRef = doc(this.firestore, 'matches', match.id);
-    const menteeRef = doc(this.firestore, 'mentees', menteeUid);
+    const userRef = doc(this.firestore, 'users', menteeUid);
     const assignmentRef = doc(this.firestore, 'mentorAssignments', match.mentorKey);
 
     await runTransaction(this.firestore, async transaction => {
-      const [matchSnapshot, menteeSnapshot, assignmentSnapshot] = await Promise.all([
+      const [matchSnapshot, assignmentSnapshot, userSnapshot] = await Promise.all([
         transaction.get(matchRef),
-        transaction.get(menteeRef),
-        transaction.get(assignmentRef)
+        transaction.get(assignmentRef),
+        transaction.get(userRef)
       ]);
-      const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeId' | 'menteeUid' | 'mentorKey' | 'decision'> | undefined;
-      const mentee = menteeSnapshot.data() as Pick<AdminMentee, 'selectedMatchId' | 'selectedMentorKey'> | undefined;
+      const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeUid' | 'mentorKey' | 'decision'> | undefined;
       const assignment = assignmentSnapshot.data() as Pick<MentorAssignment, 'menteeUid' | 'matchId'> | undefined;
 
+      const lock = userSnapshot.get('selection');
+
       if (
-        !storedMatch
+        (lock?.matchId !== match.id || lock?.mentorKey !== match.mentorKey)
+        || !storedMatch
         || !matchBelongsTo(storedMatch, menteeUid)
         || storedMatch.mentorKey !== match.mentorKey
         || storedMatch.decision !== 'selected'
-        || mentee?.selectedMatchId !== match.id
-        || mentee?.selectedMentorKey !== match.mentorKey
         || assignment?.menteeUid !== menteeUid
         || (assignment.matchId !== undefined && assignment.matchId !== match.id)
       ) {
@@ -457,12 +451,7 @@ export class AdminService {
       }
 
       transaction.delete(assignmentRef);
-      transaction.update(menteeRef, {
-        selectedMatchId: deleteField(),
-        selectedMentorKey: deleteField(),
-        selectedMentorRank: deleteField(),
-        selectedAt: deleteField()
-      });
+      transaction.update(userRef, { selection: deleteField() });
       transaction.update(matchRef, { decision: 'pending' });
     });
     this.updateCachedMatchDecision(match.id, 'pending');

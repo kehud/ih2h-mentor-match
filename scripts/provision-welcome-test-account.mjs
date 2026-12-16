@@ -40,16 +40,18 @@ async function provision(auth, db, email, live) {
   }
 
   const roleRef = db.doc(`users/${liveTestUid}`);
-  const profileRef = db.doc(`mentees/${liveTestUid}`);
+  const profileRef = db.doc(`menteeProfiles/${liveTestUid}`);
   const documents = await db.runTransaction(async tx => {
     const [role, profile] = await tx.getAll(roleRef, profileRef);
     assertLiveTestDocuments(role, profile, email);
-    if (live && !role.exists) tx.create(roleRef, { email, role: 'mentee' });
+    if (live && !role.exists) tx.create(roleRef, {
+      email, role: 'mentee', status: 'active',
+      createdAt: Timestamp.fromDate(new Date(account.metadata.creationTime))
+    });
     if (live && !profile.exists) {
       const [firstName = '', ...lastNames] = (account.displayName ?? '').trim().split(/\s+/);
       tx.create(profileRef, {
-        email, firstName, lastName: lastNames.join(' '), status: 'active',
-        createdAt: Timestamp.fromDate(new Date(account.metadata.creationTime))
+        uid: liveTestUid, firstName, lastName: lastNames.join(' ')
       });
     }
     const missingStatus = live ? 'created' : 'would-create';

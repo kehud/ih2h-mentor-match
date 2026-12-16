@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
-import { findUser, generatePassword, initializeScriptFirebase, mentorIdentityCompatible, privatePath } from './firebase-script-utils.mjs';
+import { initializeScriptFirebase, mentorIdentityCompatible, privatePath } from './firebase-script-utils.mjs';
 import { createGmailTransport } from './email/gmail.mjs';
 import { encodeMessage, mailbox } from './email/message.mjs';
 import { createSetupLinkGenerator } from './email/password-setup-link.mjs';
@@ -30,33 +30,71 @@ export function isRetryable(job, time = Date.now()) {
     || (job.state === 'preparing' && job.leaseUntil instanceof Timestamp && job.leaseUntil.toMillis() < time);
 }
 
+async function assertLegacyDrained(db, tx) {
+  // Include potentially in-flight sends even when the old assignment no longer points at them.
+  const legacy = await tx.get(db.collection('mentorInvitations')
+    .where('state', 'in', ['approved', 'preparing', 'sending', 'uncertain', 'failed']));
+  for (const job of legacy.docs) {
+    const state = job.get('state');
+    if (state !== 'failed') throw new InvitationError('Drain or reconcile legacy invitations before canonical dispatch.');
+    const assignment = await tx.get(db.collection('mentorAssignments').doc(job.get('mentorKey')));
+    requireState(assignment.get('invitationId') !== job.id || !matchesAssignment(assignment.data(), job.data()),
+      'Resolve the retryable legacy invitation before canonical dispatch.');
+  }
+}
+
+async function sentAncestor(db, tx, id) {
+  const canonical = (await tx.get(db.collection('invitations').doc(id))).data();
+  if (canonical?.dispatchable === true) return canonical.kind === 'mentor' ? canonical : undefined;
+  if (canonical && (canonical.kind !== 'mentor' || canonical.dispatchable !== false
+    || canonical.sourcePath !== 'mentorInvitations/' + id)) return undefined;
+  // The historical copy stores an opaque typed payload. Keep the original receipt
+  // as the verifiable source for legacy resend ancestry during overlap.
+  return (await tx.get(db.collection('mentorInvitations').doc(id))).data();
+}
+
 async function loadContext(db, tx, ref) {
   const job = (await tx.get(ref)).data();
-  requireState(job, 'Unknown invitation ID.');
+  requireState(job?.kind === 'mentor' && job.dispatchable === true,
+    'Only approved canonical mentor jobs can be dispatched. Historical copies are read-only.');
+  requireState(!(await tx.get(db.collection('mentorInvitations').doc(ref.id))).exists,
+    'This invitation ID exists in the legacy collection. Reconcile before dispatch.');
+  await assertLegacyDrained(db, tx);
   const key = job.mentorKey;
   const assignment = db.collection('mentorAssignments').doc(key);
-  const [a, mentee, profile, mentor, operator] = await tx.getAll(
-    assignment, db.collection('mentees').doc(job.menteeUid), db.collection('mentorSharedProfiles').doc(key),
-    db.collection('adminMentors').doc(key), db.collection('users').doc(job.approvedBy)
+  const [a, mentee, profile, operator] = await tx.getAll(
+    assignment, db.collection('users').doc(job.menteeUid), db.collection('mentorSharedProfiles').doc(key),
+    db.collection('users').doc(job.approvedBy)
   );
   requireState(operator.get('role') === 'admin' && operator.get('canApproveInvitations') === true,
     'Approving operator is no longer authorized.');
   requireState(matchesAssignment(a.data(), job) && a.get('invitationId') === ref.id
-    && mentee.get('selectedMentorKey') === key, 'Assignment or selection changed.');
+    && mentee.get('role') === 'mentee' && mentee.get('selection.mentorKey') === key
+    && typeof mentee.get('selection.matchId') === 'string'
+    && (a.get('matchId') ?? mentee.get('selection.matchId')) === mentee.get('selection.matchId'), 'Assignment or selection changed.');
   requireState(!(a.get('portalMenteeUid') === job.menteeUid && a.get('portalAssignmentAt') instanceof Timestamp
     && a.get('portalAssignmentAt').isEqual(job.assignedAt)), 'Mentor already connected.');
   if (job.resendOf) {
-    const previous = (await tx.get(db.collection('mentorInvitations').doc(job.resendOf))).data();
+    const previous = await sentAncestor(db, tx, job.resendOf);
     requireState(matchesAssignment(previous, job) && previous.state === 'sent'
       && previous.mentorKey === key && mailbox(previous.recipient) === mailbox(job.recipient),
       'Resend must refer to a successful invitation for this assignment and recipient.');
   }
   const shared = profile.data();
   requireState(isApprovedProfile(shared, a.data()), 'Approved shared profile is missing or stale.');
-  requireState(mailbox(mentor.get('mentorEmail')) === mailbox(job.recipient), 'Mentor address changed.');
-  const mentorName = mentor.get('mentorFullName');
+  const mentorUid = a.get('mentorUid');
+  const matchId = a.get('matchId');
+  requireState(typeof mentorUid === 'string' && mentorUid && typeof matchId === 'string' && matchId,
+    'Assignment needs a verified mentor UID and selected match before dispatch.');
+  const [mentor, canonicalProfile, match] = await tx.getAll(db.doc(`users/${mentorUid}`),
+    db.doc(`mentorProfiles/${mentorUid}`), db.doc(`matches/${matchId}`));
+  requireState(mentor.get('role') === 'mentor' && mentor.get('mentorKey') === key
+    && mentor.get('email') === job.recipient, 'Canonical mentor identity or recipient changed.');
+  requireState(match.get('menteeUid') === job.menteeUid && match.get('mentorUid') === mentorUid
+    && match.get('mentorKey') === key && match.get('decision') === 'selected', 'Selected match changed.');
+  const mentorName = canonicalProfile.get('uid') === mentorUid ? canonicalProfile.get('displayName') : undefined;
   return {
-    job, assignment, mentorUid: a.get('mentorUid'),
+    job, assignment, mentorUid,
     mentorFirstName: typeof mentorName === 'string' ? mentorName.trim().split(/\s+/, 1)[0] : undefined,
     menteeDisplayName: shared.displayName
   };
@@ -71,10 +109,11 @@ function transition(tx, ref, assignment, state, extra = {}, originalSentAt) {
   });
 }
 
-async function finish(db, ref, attempt, allowed, state, extra = {}) {
+async function finish(db, ref, attempt, allowed, state, extra = {}, legacyReconciliation = false) {
   await db.runTransaction(async tx => {
     const job = (await tx.get(ref)).data();
-    requireState(job?.attempt === attempt && allowed.includes(job.state), 'Attempt changed. Inspect the invitation before retrying.');
+    requireState(job && (legacyReconciliation || (job.kind === 'mentor' && job.dispatchable === true))
+      && job.attempt === attempt && allowed.includes(job.state), 'Attempt changed. Inspect the invitation before retrying.');
     const assignment = db.collection('mentorAssignments').doc(job.mentorKey);
     const a = await tx.get(assignment);
     const current = a.get('invitationId') === ref.id && matchesAssignment(a.data(), job);
@@ -82,69 +121,34 @@ async function finish(db, ref, attempt, allowed, state, extra = {}) {
   });
 }
 
-async function verifyRole(db, tx, uid, job, reservedUid) {
-  const user = db.collection('users').doc(uid);
-  const binding = db.collection('mentorBindings').doc(job.mentorKey);
-  const [role, bound, mentee] = await tx.getAll(user, binding, db.collection('mentees').doc(uid));
-  const fresh = !role.exists && !bound.exists && uid === reservedUid;
-  const compatible = role.get('role') === 'mentor' && role.get('mentorKey') === job.mentorKey
-    && bound.get('uid') === uid && mailbox(role.get('email')) === mailbox(job.recipient);
-  requireState(!mentee.exists && (fresh || compatible), 'Conflicting account or mentor binding. No existing role will be replaced.');
-  return { user, binding, fresh };
-}
-
 export async function deliverInvitation({ db, auth, id, from, prepare, generateLink }) {
-  const ref = db.collection('mentorInvitations').doc(id);
+  const ref = db.collection('invitations').doc(id);
   const attempt = randomUUID();
-  const { job, reservedUid } = await db.runTransaction(async tx => {
-    const { job, assignment } = await loadContext(db, tx, ref);
+  const { job, mentorUid: uid } = await db.runTransaction(async tx => {
+    const { job, assignment, mentorUid } = await loadContext(db, tx, ref);
     requireState(isRetryable(job), 'Invitation already claimed, sent, or awaiting reconciliation.');
-    const reservedUid = job.reservedUid ?? randomUUID();
     transition(tx, ref, assignment, 'preparing', {
-      attempt, reservedUid, leaseUntil: Timestamp.fromMillis(Date.now() + leaseMs), startedAt: now()
+      attempt, leaseUntil: Timestamp.fromMillis(Date.now() + leaseMs), startedAt: now()
     });
-    return { job, reservedUid };
+    return { job, mentorUid };
   });
 
   const email = mailbox(job.recipient);
   let dispatching = false;
   try {
+    requireState(mentorIdentityCompatible(await auth.getUser(uid), email),
+      'Incompatible or missing provisioned mentor Auth account.');
     const send = await prepare();
-    const existing = await findUser(auth, email);
-    requireState(!job.resendOf || existing, 'Cannot resend to a missing mentor Auth account.');
-    const uid = existing?.uid ?? reservedUid;
-    if (existing) requireState(mentorIdentityCompatible(existing, email), 'Incompatible Auth account.');
-    const currentContext = async tx => {
-      const context = await loadContext(db, tx, ref);
-      requireState(context.job.attempt === attempt && context.job.state === 'preparing', 'Preparation claim changed.');
-      requireState(context.mentorUid === undefined || context.mentorUid === uid, 'Assignment mentor UID changed.');
-      return context;
-    };
-    await db.runTransaction(async tx => {
-      await currentContext(tx);
-      const role = await verifyRole(db, tx, uid, job, reservedUid);
-      // Never recreate an independently provisioned account with a missing Auth identity.
-      requireState(existing || role.fresh, 'Missing Auth identity for existing mentor binding.');
-      requireState(!job.resendOf || !role.fresh, 'Cannot resend without the existing mentor binding.');
-    });
-    if (!existing) await auth.createUser({ uid, email, password: generatePassword() });
-    requireState(mentorIdentityCompatible(await auth.getUser(uid), email), 'Incompatible Auth account.');
-    await db.runTransaction(async tx => {
-      await currentContext(tx);
-      const { fresh, user, binding } = await verifyRole(db, tx, uid, job, reservedUid);
-      if (fresh) {
-        tx.create(user, { role: 'mentor', mentorKey: job.mentorKey, email });
-        tx.create(binding, { uid });
-      }
-    });
 
     const setupLink = await generateLink({ email });
     const messageId = `mentor-${id}@mentor-mentee-mvp.web.app`;
     requireState(mentorIdentityCompatible(await auth.getUser(uid), email), 'Incompatible Auth account.');
     const raw = await db.runTransaction(async tx => {
-      const { assignment, mentorFirstName, menteeDisplayName } = await currentContext(tx);
-      const { fresh } = await verifyRole(db, tx, uid, job, reservedUid);
-      requireState(!fresh, 'Mentor binding removed.');
+      const context = await loadContext(db, tx, ref);
+      requireState(context.job.attempt === attempt && context.job.state === 'preparing'
+        && context.mentorUid === uid && context.job.recipient === job.recipient,
+      'Preparation claim, assigned mentor or recipient changed.');
+      const { assignment, mentorFirstName, menteeDisplayName } = context;
       const message = mentorInvitation({ mentorFirstName, menteeDisplayName, setupLink });
       const raw = encodeMessage({ ...message, from, to: email, messageId });
       transition(tx, ref, assignment, 'sending', { dispatchAt: now(), messageId, recipientUid: uid, sender: mailbox(from) });
@@ -179,13 +183,18 @@ async function main() {
   const { app } = initializeScriptFirebase({ live: values.live, requireFirestore: true, demoProject: 'demo-mentor-portal' });
   try {
     const db = getFirestore(app);
-    const ref = db.collection('mentorInvitations').doc(id);
+    const canonicalRef = db.collection('invitations').doc(id);
+    const legacyRef = db.collection('mentorInvitations').doc(id);
     if (values.reconcile) {
-      const job = (await ref.get()).data();
+      const [canonical, legacy] = await db.getAll(canonicalRef, legacyRef);
+      const canonicalJob = canonical.get('kind') === 'mentor' && canonical.get('dispatchable') === true;
+      requireState(!canonicalJob || !legacy.exists, 'Invitation ID collision. Reconcile ownership before updating either record.');
+      const ref = canonicalJob ? canonicalRef : legacyRef;
+      const job = (canonicalJob ? canonical : legacy).data();
       requireState(job && ['uncertain','sending'].includes(job.state) && job.dispatchAt instanceof Timestamp
         && Date.now() - job.dispatchAt.toMillis() >= leaseMs, 'Only unresolved dispatches older than ten minutes can be reconciled.');
       await finish(db, ref, job.attempt, ['uncertain','sending'], values.reconcile === 'delivered' ? 'sent' : 'failed',
-        { reconciledAt: now(), reconciliation: values.reconcile });
+        { reconciledAt: now(), reconciliation: values.reconcile }, !canonicalJob);
       console.log('Reconciliation recorded.');
     } else if (values.send) {
       const from = mailbox(values.from);
@@ -195,9 +204,11 @@ async function main() {
       console.log(`Delivery state: ${state}`);
       if (state !== 'sent') process.exitCode = 1;
     } else {
-      const snapshot = await ref.get();
+      const [canonical, legacy] = await db.getAll(canonicalRef, legacyRef);
+      const canonicalJob = canonical.get('kind') === 'mentor' && canonical.get('dispatchable') === true;
+      const snapshot = canonicalJob || !legacy.exists ? canonical : legacy;
       requireState(snapshot.exists, 'Unknown invitation ID.');
-      console.log(JSON.stringify({ id, state: snapshot.get('state'), recipient: snapshot.get('recipient'),
+      console.log(JSON.stringify({ id, source: snapshot.ref.parent.id, dispatchable: canonicalJob && !legacy.exists, state: snapshot.get('state'), recipient: snapshot.get('recipient'),
         messageId: snapshot.get('messageId') ?? null, sender: snapshot.get('sender') ?? null,
         sentAt: snapshot.get('invitedAt')?.toDate().toISOString() ?? null }));
     }

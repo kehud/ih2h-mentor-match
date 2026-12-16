@@ -13,9 +13,9 @@ let environment, temporaryDirectory, selection;
 const injectors = [];
 const uidA = 'mentee-a';
 const uidB = 'mentee-b';
-const firstMatch = { id: 'a-first', mentorKey: 'mentor-1', rank: 1, menteeId: uidA, decision: 'pending' };
-const secondMatch = { id: 'a-second', mentorKey: 'mentor-2', rank: 2, menteeId: uidA, decision: 'pending' };
-const sharedMentorMatch = { ...firstMatch, id: 'b-first', menteeId: uidB };
+const firstMatch = { id: 'a-first', mentorKey: 'mentor-1', rank: 1, menteeUid: uidA, decision: 'pending' };
+const secondMatch = { id: 'a-second', mentorKey: 'mentor-2', rank: 2, menteeUid: uidA, decision: 'pending' };
+const sharedMentorMatch = { ...firstMatch, id: 'b-first', menteeUid: uidB };
 
 before(async () => {
   assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1|\[::1\]):\d+$/);
@@ -52,8 +52,8 @@ beforeEach(async () => {
   await environment.withSecurityRulesDisabled(async context => {
     const db = context.firestore();
     const seed = writeBatch(db);
-    seed.set(doc(db, 'mentees', uidA), { firstName: 'Mentee A' });
-    seed.set(doc(db, 'mentees', uidB), { firstName: 'Mentee B' });
+    seed.set(doc(db, 'users', uidA), { role: 'mentee' });
+    seed.set(doc(db, 'users', uidB), { role: 'mentee' });
     for (const { id, ...match } of [firstMatch, secondMatch, sharedMentorMatch]) {
       seed.set(doc(db, 'matches', id), match);
     }
@@ -87,13 +87,13 @@ test('concurrent tabs choosing different mentors get one save and an already-sel
   assert.equal(loser.status, 'rejected');
   assert.ok(loser.reason instanceof selection.MenteeAlreadySelectedError);
   const reloaded = openClient(uidA);
-  const profile = doc(reloaded.db, 'mentees', uidA);
+  const profile = doc(reloaded.db, 'users', uidA);
   const before = await getDoc(profile);
-  assert.equal(before.get('selectedMatchId'), chosen.id);
+  assert.equal(before.get('selection.matchId'), chosen.id);
   assert.equal((await getDoc(doc(reloaded.db, 'matches', unchosen.id))).get('decision'), 'pending');
   assert.equal((await getDoc(doc(reloaded.db, 'mentorAssignments', unchosen.mentorKey))).exists(), false);
   await reloaded.service.selectMentor(chosen);
-  assert.ok((await getDoc(profile)).get('selectedAt').isEqual(before.get('selectedAt')));
+  assert.ok((await getDoc(profile)).get('firstSelectionAt').isEqual(before.get('firstSelectionAt')));
 });
 
 test('competing mentees get one exclusive assignment and the loser sees an unavailable error', async () => {
@@ -111,7 +111,7 @@ test('competing mentees get one exclusive assignment and the loser sees an unava
   assert.equal(loser.status, 'rejected');
   assert.ok(loser.reason instanceof selection.MentorUnavailableError);
   assert.equal((await getDoc(doc(winningClient.db, 'mentorAssignments', firstMatch.mentorKey))).get('menteeUid'), winningUid);
-  assert.equal((await getDoc(doc(losingClient.db, 'mentees', losingUid))).get('selectedMatchId'), undefined);
+  assert.equal((await getDoc(doc(losingClient.db, 'users', losingUid))).get('selection.matchId'), undefined);
   await assert.rejects(losingClient.service.selectMentor(rejectedMatch), selection.MentorUnavailableError);
 });
 

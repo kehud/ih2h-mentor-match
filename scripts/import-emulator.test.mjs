@@ -17,8 +17,9 @@ import { getFirestore as getClientFirestore, connectFirestoreEmulator, doc, getD
   collection, query, where, getDocsFromServer, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { exportCredentials, runImport } from './import-matches.mjs';
 import { runImportV2 } from './import-v2.mjs';
-import { publishAssignmentProfile } from './publish-assignment-profile.mjs';
+import { enrichCanonicalProfile, publishAssignmentProfile } from './publish-assignment-profile.mjs';
 import { digest } from './firebase-script-utils.mjs';
+import { loadV2Workbook } from './migration-workbook-v2.mjs';
 
 assert.match(process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1):\d+$/);
 assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1):\d+$/);
@@ -26,6 +27,7 @@ const app = initializeApp({ projectId: 'demo-mentor-import' });
 const db = getFirestore(app);
 const auth = getAuth(app);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mentor-import-'));
+const execute = promisify(execFile);
 const secret = 'local-emulator-test-key';
 const mentorKey = email => `m_${createHmac('sha256', secret).update(email).digest('hex')}`;
 after(async () => {
@@ -491,7 +493,11 @@ test('a newly imported mentee can redeem setup and complete the first app login 
   const recorded = (await getDocFromServer(roleRef)).data();
   assert.ok(recorded.firstLoginAt.isEqual(recorded.lastLoginAt));
   assert.equal((await getDocFromServer(doc(clientDb, 'mentees', user.uid))).get('email'), email);
-  const matches = await getDocsFromServer(query(collection(clientDb, 'matches'), where('menteeId', '==', user.uid)));
+  // The V1 importer is emulator-only. Simulate ownership backfill before reading through current rules.
+  for (const match of (await db.collection('matches').where('menteeId', '==', user.uid).get()).docs) {
+    await match.ref.update({ menteeUid: user.uid });
+  }
+  const matches = await getDocsFromServer(query(collection(clientDb, 'matches'), where('menteeUid', '==', user.uid)));
   assert.equal(matches.size, 1);
   assert.equal(matches.docs[0].get('mentorKey'), mentorKey(mentorEmail));
 });
@@ -525,6 +531,226 @@ function v2Recommendation(menteeEmail, mentorEmail, extra = {}) {
     mentorReasonsEn: '["Private explanation"]', matchedAreasEn: '[]', matchedAreasHe: '[]', ...extra };
 }
 
+async function canonicalEnrichmentFixture(label, { assigned = true } = {}) {
+  const prefix = `enrichment-${label}`;
+  const menteeUid = `${prefix}-mentee`;
+  const mentorUid = `${prefix}-mentor`;
+  const operatorUid = `${prefix}-operator`;
+  const menteeEmail = `${menteeUid}@example.test`;
+  const mentorEmail = `${mentorUid}@example.test`;
+  const key = mentorKey(mentorEmail);
+  const matchId = `${prefix}-match`;
+  const stamp = new Timestamp(1700000000, 456000);
+  const menteeProfile = db.doc(`menteeProfiles/${menteeUid}`);
+  const mentorProfile = db.doc(`mentorProfiles/${mentorUid}`);
+  const menteeIntake = db.doc(`privateIntake/${menteeUid}`);
+  const mentorIntake = db.doc(`privateIntake/${mentorUid}`);
+  const match = db.doc(`matches/${matchId}`);
+  const assignment = db.doc(`mentorAssignments/${key}`);
+  const legacyMentee = db.doc(`mentees/${menteeUid}`);
+  const legacyShared = db.doc(`mentorSharedProfiles/${key}`);
+  const operator = db.doc(`users/${operatorUid}`);
+  const { input } = workbookV2(prefix, [{
+    menteeEmail, menteeName: 'Different workbook mentee', cohort: 'Pilot',
+    menteeBioEn: 'Reviewed mentee biography', menteeGoalsEn: 'Practice interviewing',
+    menteeLanguages: '["English","עברית"]', menteePhone: '+12025550110'
+  }], [{
+    mentorEmail, mentorName: 'Different workbook mentor', mentorBioEn: 'Reviewed mentor biography',
+    mentorInterestsEn: '["Cycling","Design"]', mentorPhone: '+12025550111', isActive: true
+  }], [v2Recommendation(menteeEmail, mentorEmail, { matchedAreasEn: '["Shared interest"]' })]);
+  const workbook = loadV2Workbook(input);
+  assert.deepEqual(workbook.errors, []);
+  await Promise.all([
+    auth.createUser({ uid: menteeUid, email: menteeEmail, password: 'existing-mentee-password' }),
+    auth.createUser({ uid: mentorUid, email: mentorEmail, password: 'existing-mentor-password' }),
+    auth.createUser({ uid: operatorUid, email: `${operatorUid}@example.test`, password: 'operator-password' })
+  ]);
+
+  const writes = db.batch();
+  writes.create(operator, { role: 'admin', canApproveInvitations: true });
+  writes.create(db.doc(`users/${menteeUid}`), { role: 'mentee', email: menteeEmail,
+    ...(assigned ? { selection: { matchId, mentorKey: key } } : {}) });
+  writes.create(db.doc(`users/${mentorUid}`), { role: 'mentor', email: mentorEmail, mentorKey: key });
+  writes.create(db.doc(`mentorBindings/${key}`), { uid: mentorUid });
+  writes.create(menteeProfile, { uid: menteeUid, firstName: 'Existing', lastName: 'Mentee', cohort: 'Pilot', summaryEn: '' });
+  writes.create(mentorProfile, { uid: mentorUid, displayName: 'Existing Mentor', languages: ['English'] });
+  writes.create(menteeIntake, { uid: menteeUid, role: 'mentee', cohort: 'Pilot',
+    v2: { workbookHash: workbook.workbookHash, row: 2, fields: {
+      menteeBioEn: 'Reviewed mentee biography', menteeGoalsEn: 'Practice interviewing',
+      menteeLanguages: ['English', 'עברית'], menteePhone: '+12025550110'
+    } } });
+  writes.create(mentorIntake, { uid: mentorUid, role: 'mentor',
+    v2: { workbookHash: workbook.workbookHash, row: 2, fields: {
+      mentorBioEn: 'Reviewed mentor biography', mentorInterestsEn: ['Cycling', 'Design'],
+      mentorPhone: '+12025550111', isActive: true
+    } } });
+  writes.create(match, { menteeId: menteeUid, menteeUid, mentorUid, mentorKey: key, rank: 1,
+    matchScore: 87.45, generatedAt: stamp, decision: assigned ? 'selected' : 'pending', matchedAreas: { en: ['Shared interest'] } });
+  if (assigned) {
+    writes.create(assignment, { menteeUid, mentorUid, matchId, assignedAt: stamp });
+    writes.create(legacyMentee, { selectedMatchId: matchId, selectedMentorKey: key, selectedAt: stamp, firstSelectionAt: stamp });
+    writes.create(legacyShared, { menteeUid, mentorUid, assignedAt: stamp,
+      displayName: 'Existing Mentee', sharedInterestsEn: 'Shared interest', approvedAt: stamp });
+  }
+  await writes.commit();
+
+  return {
+    options: { db, auth, target: 'demo-mentor-import', operatorUid, workbook },
+    menteeUid, mentorUid, menteeProfile, mentorProfile, menteeIntake, operator, match, assignment, legacyShared,
+    protectedRefs: [match, assignment, legacyMentee, legacyShared]
+  };
+}
+
+async function assertDocumentsUnchanged(snapshots) {
+  for (const before of snapshots) {
+    const after = await before.ref.get();
+    assert.deepEqual(after.data(), before.data(), before.ref.path);
+    assert.ok(after.updateTime.isEqual(before.updateTime), before.ref.path);
+  }
+}
+
+test('canonical enrichment: UID preview applies blank fields and preserves names and relationships', async () => {
+  const fixture = await canonicalEnrichmentFixture('uid');
+  const options = { ...fixture.options, uid: fixture.menteeUid, subject: 'mentee',
+    fields: ['cohort', 'summaryEn', 'goalsEn', 'languages'] };
+  const before = await db.getAll(fixture.menteeProfile, fixture.mentorProfile, ...fixture.protectedRefs);
+  const reviewed = await enrichCanonicalProfile(options);
+  assert.equal(reviewed.held, 0);
+  const [profile] = reviewed.preview.profiles;
+  assert.equal(profile.audience, 'assigned-mentor');
+  assert.deepEqual(profile.unchanged, ['cohort']);
+  assert.deepEqual(profile.additions, {
+    goalsEn: 'Practice interviewing', languages: ['English', 'עברית'], summaryEn: 'Reviewed mentee biography'
+  });
+  assert.match(profile.notices.join(' '), /existing canonical name is preserved/);
+  await assertDocumentsUnchanged(before);
+  await assert.rejects(enrichCanonicalProfile({ ...options, fields: ['phone'] }), /contact details/);
+  await assert.rejects(enrichCanonicalProfile({ ...options, fields: ['matchReasonsEn'] }), /pair content/);
+  assert.equal((await enrichCanonicalProfile({ ...options, confirmation: reviewed.hash })).profilesEnriched, 1);
+  assert.deepEqual((await fixture.menteeProfile.get()).data(), { ...before[0].data(), ...profile.additions });
+  await assertDocumentsUnchanged(before.slice(1));
+});
+
+test('canonical enrichment: an unassigned UID can enrich without creating a relationship or disclosure', async () => {
+  const fixture = await canonicalEnrichmentFixture('unassigned', { assigned: false });
+  const options = { ...fixture.options, uid: fixture.mentorUid, subject: 'mentor', fields: ['summaryEn'] };
+  const match = await fixture.match.get();
+  const reviewed = await enrichCanonicalProfile(options);
+  assert.equal(reviewed.held, 0);
+  assert.equal((await enrichCanonicalProfile({ ...options, confirmation: reviewed.hash })).profilesEnriched, 1);
+  assert.equal((await fixture.mentorProfile.get()).get('summaryEn'), 'Reviewed mentor biography');
+  assert.equal((await fixture.assignment.get()).exists, false);
+  assert.equal((await fixture.legacyShared.get()).exists, false);
+  assert.ok((await fixture.assignment.collection('disclosures').get()).empty);
+  await assertDocumentsUnchanged([match]);
+});
+
+test('canonical enrichment: bulk commits both roles together and a fresh repeat is a no-op', async () => {
+  const fixture = await canonicalEnrichmentFixture('bulk');
+  const options = { ...fixture.options, bulk: true };
+  const before = await db.getAll(fixture.menteeProfile, fixture.mentorProfile, ...fixture.protectedRefs);
+  const reviewed = await enrichCanonicalProfile(options);
+  assert.equal(reviewed.held, 0);
+  assert.equal(reviewed.preview.profiles.length, 2);
+  const [mentee, mentor] = reviewed.preview.profiles;
+  assert.equal(mentee.uid, fixture.menteeUid);
+  assert.equal(mentor.uid, fixture.mentorUid);
+  assert.equal(mentor.audience, 'recommendations-and-assignment');
+  assert.deepEqual(mentor.additions, { summaryEn: 'Reviewed mentor biography', interestsEn: 'Cycling\nDesign' });
+  await assertDocumentsUnchanged(before);
+
+  const applied = await enrichCanonicalProfile({ ...options, confirmation: reviewed.hash });
+  assert.equal(applied.profilesReviewed, 2);
+  assert.equal(applied.profilesEnriched, 2);
+  const updated = await db.getAll(fixture.menteeProfile, fixture.mentorProfile);
+  assert.ok(updated[0].updateTime.isEqual(updated[1].updateTime), 'Both profiles should share one commit timestamp');
+  for (const [index, profile] of [mentee, mentor].entries()) {
+    assert.deepEqual(updated[index].data(), { ...before[index].data(), ...profile.additions });
+    assert.equal(updated[index].get('email'), undefined);
+    assert.equal(updated[index].get('phone'), undefined);
+    assert.equal(updated[index].get('isActive'), undefined);
+  }
+  await assertDocumentsUnchanged(before.slice(2));
+
+  await assert.rejects(enrichCanonicalProfile({ ...options, confirmation: reviewed.hash }), /Confirmation differs/);
+  const repeated = await enrichCanonicalProfile(options);
+  assert.equal(repeated.held, 0);
+  assert.ok(repeated.preview.profiles.every(profile => Object.keys(profile.additions).length === 0));
+  assert.equal((await enrichCanonicalProfile({ ...options, confirmation: repeated.hash })).profilesEnriched, 0);
+  await assertDocumentsUnchanged(updated);
+});
+
+test('canonical enrichment: workbook provenance and exact staged values must agree', async () => {
+  const fixture = await canonicalEnrichmentFixture('provenance');
+  const options = { ...fixture.options, uid: fixture.menteeUid, subject: 'mentee', fields: ['summaryEn'] };
+  const before = await fixture.menteeProfile.get();
+  await fixture.menteeIntake.update({ role: 'mentor' });
+  const wrongRole = await enrichCanonicalProfile(options);
+  assert.equal(wrongRole.held, 1);
+  assert.match(wrongRole.preview.profiles[0].holds[0].reason, /does not match the Auth account/);
+  await assert.rejects(enrichCanonicalProfile({ ...options, confirmation: wrongRole.hash }), /preview contains holds/);
+  await fixture.menteeIntake.update({ role: 'mentee' });
+
+  for (const [field, value] of [['v2.workbookHash', 'different-workbook'], ['v2.row', 9]]) {
+    const original = (await fixture.menteeIntake.get()).get(field);
+    await fixture.menteeIntake.update(field, value);
+    const preview = await enrichCanonicalProfile(options);
+    assert.equal(preview.held, 1);
+    assert.match(preview.preview.profiles[0].holds[0].reason, /exact workbook and row/);
+    await assert.rejects(enrichCanonicalProfile({ ...options, confirmation: preview.hash }), /preview contains holds/);
+    await fixture.menteeIntake.update(field, original);
+  }
+  await fixture.menteeIntake.update('v2.fields.menteeBioEn', 'Different staged text');
+  const preview = await enrichCanonicalProfile(options);
+  assert.equal(preview.held, 1);
+  assert.deepEqual(preview.preview.profiles[0].holds, [
+    { field: 'summaryEn', reason: 'Workbook value differs from verified intake.' }
+  ]);
+  await assert.rejects(enrichCanonicalProfile({ ...options, confirmation: preview.hash }), /preview contains holds/);
+  await assertDocumentsUnchanged([before]);
+});
+
+test('canonical enrichment: unauthorized, disabled or revoked operators cannot apply', async () => {
+  const fixture = await canonicalEnrichmentFixture('operator');
+  const options = { ...fixture.options, bulk: true };
+  const { operatorUid } = options;
+  const before = await db.getAll(fixture.menteeProfile, fixture.mentorProfile);
+  const reviewed = await enrichCanonicalProfile(options);
+  await assert.rejects(enrichCanonicalProfile({ ...options, operatorUid: fixture.menteeUid }), /lacks approval permission/);
+  await fixture.operator.update({ canApproveInvitations: 'true' });
+  await assert.rejects(enrichCanonicalProfile(options), /lacks approval permission/);
+  await assert.rejects(enrichCanonicalProfile({ ...options, confirmation: reviewed.hash }), /lacks approval permission/);
+  await fixture.operator.update({ canApproveInvitations: true });
+  await auth.updateUser(operatorUid, { disabled: true });
+  await assert.rejects(enrichCanonicalProfile(options), /Auth account is disabled/);
+  await assert.rejects(enrichCanonicalProfile({ ...options, confirmation: reviewed.hash }), /Auth account is disabled/);
+  await assertDocumentsUnchanged(before);
+});
+
+test('canonical enrichment: stale confirmations and one conflicting profile block the whole batch', async () => {
+  const fixture = await canonicalEnrichmentFixture('conflict');
+  const options = { ...fixture.options, bulk: true };
+  const reviewed = await enrichCanonicalProfile(options);
+  assert.equal(reviewed.held, 0);
+  await fixture.mentorProfile.update({ displayName: 'Newly reviewed name' });
+  const afterRename = await db.getAll(fixture.menteeProfile, fixture.mentorProfile, ...fixture.protectedRefs);
+  const refreshed = await enrichCanonicalProfile(options);
+  assert.equal(refreshed.held, 0);
+  assert.notEqual(refreshed.hash, reviewed.hash);
+  await assert.rejects(enrichCanonicalProfile({ ...options, confirmation: reviewed.hash }), /Confirmation differs/);
+  await assertDocumentsUnchanged(afterRename);
+
+  await fixture.mentorProfile.update({ summaryEn: 'Existing approved biography' });
+  const afterConflict = await db.getAll(fixture.menteeProfile, fixture.mentorProfile, ...fixture.protectedRefs);
+  const held = await enrichCanonicalProfile(options);
+  assert.equal(held.held, 1);
+  const [mentee, mentor] = held.preview.profiles;
+  assert.equal(mentee.additions.summaryEn, 'Reviewed mentee biography');
+  assert.deepEqual(mentor.holds, [{ field: 'summaryEn', reason: 'Existing canonical value differs. Preserve it.' }]);
+  await assert.rejects(enrichCanonicalProfile({ ...options, confirmation: held.hash }), /preview contains holds/);
+  await assertDocumentsUnchanged(afterConflict);
+});
+
 test('V2 checks the entire workbook before provisioning, including cross-role and late row errors', async () => {
   const menteeEmail = 'v2-invalid-mentee@example.test';
   const mentorEmail = 'v2-invalid-mentor@example.test';
@@ -546,21 +772,30 @@ test('V2 preserves an assignment-protected set, replaces unselected recommendati
   const mentorEmail = 'v2-mentor@example.test';
   const alternateMentorEmail = 'v2-alternate@example.test';
   const key = 'v2-existing-opaque-key';
+  const mentorUid = 'v2-existing-mentor';
+  const protectedMatchId = 'v2-protected-match';
+  const mentorRole = db.doc(`users/${mentorUid}`);
   // Firestore stores timestamps at microsecond precision.
   const assignedAt = new Timestamp(1700000000, 456000);
   const assignmentRef = db.doc(`mentorAssignments/${key}`);
   await auth.createUser({ uid: protectedUid, email: assignedEmail, password: 'original-v2-password' });
+  await auth.createUser({ uid: mentorUid, email: mentorEmail, password: 'original-mentor-password' });
   await Promise.all([
-    db.doc(`users/${protectedUid}`).create({ email: assignedEmail, role: 'mentee' }),
+    mentorRole.create({ role: 'mentor', email: mentorEmail, mentorKey: key }),
+    db.doc(`users/${protectedUid}`).create({
+      email: assignedEmail, role: 'mentee', selection: { matchId: protectedMatchId, mentorKey: key }
+    }),
     db.doc(`mentees/${protectedUid}`).create({ email: assignedEmail, cohort: 'מחזור ט', firstName: 'Original' }),
-    assignmentRef.create({ menteeUid: protectedUid, assignedAt }),
+    assignmentRef.create({ menteeUid: protectedUid, mentorUid, matchId: protectedMatchId, assignedAt }),
     db.doc(`adminMentors/${key}`).create({ mentorEmail, mentorFullName: 'Original Mentor' }),
     db.doc('matches/v2-protected-match').create({
-      menteeId: protectedUid, mentorKey: key, rank: 4, matchScore: 73.25, generatedAt: assignedAt, decision: 'pending'
+      menteeId: protectedUid, menteeUid: protectedUid, mentorUid, mentorKey: key, rank: 4,
+      matchScore: 73.25, generatedAt: assignedAt, decision: 'selected'
     })
   ]);
   const before = (await db.doc('matches/v2-protected-match').get()).data();
   const priorAssignment = await assignmentRef.get();
+  const protectedRoles = await db.getAll(mentorRole, db.doc(`users/${protectedUid}`));
   assert.ok(priorAssignment.get('assignedAt').isEqual(assignedAt));
   const options = workbookV2('v2-import', [
     { menteeEmail: assignedEmail.toUpperCase(), menteeName: 'Workbook Name', menteeBioEn: 'Private intake' },
@@ -577,19 +812,18 @@ test('V2 preserves an assignment-protected set, replaces unselected recommendati
   await assert.rejects(auth.getUserByEmail(newEmail), { code: 'auth/user-not-found' });
 
   const applied = await runImportV2(options);
-  assert.equal(applied.createdUsers, 3);
+  assert.equal(applied.createdUsers, 2);
   assert.equal(applied.newMatches, 1);
   assert.equal(applied.credentialsFiles.length, 1);
   const [csvPath] = applied.credentialsFiles;
   assert.equal(fs.statSync(csvPath).mode & 0o777, 0o600);
   assert.deepEqual(fs.readFileSync(csvPath, 'utf8').trim().split('\r\n').sort(), [
-    'name,email,cohort', `"New Mentee","${newEmail}",""`, `"","${mentorEmail}",""`,
-    `"","${alternateMentorEmail}",""`
+    'name,email,cohort', `"New Mentee","${newEmail}",""`, `"","${alternateMentorEmail}",""`
   ].sort());
   const newUid = (await auth.getUserByEmail(newEmail)).uid;
-  const mentorUid = (await auth.getUserByEmail(mentorEmail)).uid;
+  assert.equal((await auth.getUserByEmail(mentorEmail)).uid, mentorUid);
   assert.equal((await db.doc(`users/${mentorUid}`).get()).get('role'), 'mentor');
-  assert.equal((await db.doc(`mentorBindings/${key}`).get()).get('uid'), mentorUid);
+  assert.equal((await db.doc(`users/${mentorUid}`).get()).get('mentorKey'), key);
   assert.deepEqual((await db.doc('matches/v2-protected-match').get()).data(), before);
   const afterAssignment = await assignmentRef.get();
   assert.ok(afterAssignment.get('assignedAt').isEqual(assignedAt));
@@ -619,7 +853,78 @@ test('V2 preserves an assignment-protected set, replaces unselected recommendati
   assert.ok((await assignmentRef.get()).updateTime.isEqual(priorAssignment.updateTime));
   const protectedMatches = await db.collection('matches').where('menteeId', '==', protectedUid).get();
   assert.deepEqual(protectedMatches.docs.map(match => match.id), ['v2-protected-match']);
+  await assertDocumentsUnchanged(protectedRoles);
+  await assertCanSignIn(mentorEmail, 'original-mentor-password');
   await assertCanSignIn(assignedEmail, 'original-v2-password');
+});
+
+test('assignment publication checks the canonical lock and preserves the selected relationship', async () => {
+  const fixture = await canonicalEnrichmentFixture('publish-canonical-lock');
+  const { match, assignment, mentorUid, menteeUid, options } = fixture;
+  const key = assignment.id;
+  const email = (await auth.getUser(mentorUid)).email;
+  await db.doc(`adminMentors/${key}`).create({ mentorEmail: email });
+  const input = { db, auth, operatorUid: options.operatorUid, mentorKey: key, subject: 'mentor',
+    fields: ['email', 'summaryEn'], consentRef: 'synthetic-approved-fixture' };
+  const user = db.doc(`users/${menteeUid}`);
+  await user.update({ 'selection.matchId': 'different-match' });
+  await assert.rejects(publishAssignmentProfile(input), /current selection/);
+  await user.update({ 'selection.matchId': match.id });
+  const before = await db.getAll(match, assignment);
+  const { hash } = await publishAssignmentProfile(input);
+  await assert.rejects(publishAssignmentProfile({ ...input, confirmation: 'wrong' }), /Approval hash differs/);
+  await publishAssignmentProfile({ ...input, confirmation: hash });
+  const projection = await db.doc(`menteeSharedMentorProfiles/${key}`).get();
+  assert.equal(projection.get('summaryEn'), 'Reviewed mentor biography');
+  assert.equal(projection.get('phone'), undefined);
+  await assertDocumentsUnchanged(before);
+});
+
+test('canonical metadata backfill rejects stale confirmations, preserves timestamps and reruns cleanly', async () => {
+  const projectId = 'demo-canonical-mentee-metadata';
+  const app = initializeApp({ projectId }, projectId);
+  try {
+    const firestore = getFirestore(app);
+    const uid = 'backfill-mentee';
+    const email = 'backfill-mentee@example.test';
+    await getAuth(app).createUser({ uid, email });
+    const createdAt = new Timestamp(1_700_000_000, 123_456_000);
+    const firstSelectionAt = new Timestamp(1_700_000_100, 456_789_000);
+    const user = firestore.doc(`users/${uid}`);
+    const legacy = firestore.doc(`mentees/${uid}`);
+    const match = firestore.doc('matches/backfill-match');
+    const assignment = firestore.doc('mentorAssignments/backfill-mentor');
+    const selection = { matchId: match.id, mentorKey: assignment.id };
+    const batch = firestore.batch();
+    batch.create(user, { role: 'mentee', email, selection });
+    batch.create(legacy, { email, status: 'active', createdAt, firstSelectionAt, feedbackActionCount: 3 });
+    batch.create(match, { menteeId: uid, menteeUid: uid, mentorKey: assignment.id, decision: 'selected' });
+    batch.create(assignment, { menteeUid: uid, matchId: match.id, assignedAt: firstSelectionAt });
+    await batch.commit();
+    const before = await firestore.getAll(legacy, match, assignment);
+    const command = async (...args) => JSON.parse((await execute(process.execPath,
+      ['scripts/migration-mentee-metadata.mjs', '--emulator', ...args],
+      { env: { ...process.env, GCLOUD_PROJECT: projectId } })).stdout);
+    const preview = await command('--dry-run');
+    assert.equal(preview.fields, 4);
+    assert.deepEqual(preview.holds, []);
+    await user.update({ createdAt });
+    await assert.rejects(command('--confirm', preview.confirmation), /Apply blocked/);
+    assert.equal((await user.get()).get('firstSelectionAt'), undefined);
+    const fresh = await command('--dry-run');
+    await command('--confirm', fresh.confirmation);
+    const account = await user.get();
+    assert.deepEqual(account.get('selection'), selection);
+    assert.ok(account.get('createdAt').isEqual(createdAt));
+    assert.ok(account.get('firstSelectionAt').isEqual(firstSelectionAt));
+    assert.equal(account.get('feedbackActionCount'), 3);
+    const repeated = await command('--dry-run');
+    assert.equal(repeated.fields, 0);
+    assert.deepEqual(repeated.holds, []);
+    await assertDocumentsUnchanged(before);
+  } finally {
+    await deleteApp(app);
+  }
 });
 
 test('migration rehearsal isolates artifacts, resumes provisioning and reverses its Firestore writes', async () => {
@@ -627,7 +932,6 @@ test('migration rehearsal isolates artifacts, resumes provisioning and reverses 
   const isolatedApp = initializeApp({ projectId }, projectId);
   const isolatedDb = getFirestore(isolatedApp);
   const isolatedAuth = getAuth(isolatedApp);
-  const execute = promisify(execFile);
   let artifactRoot;
   const command = async (script, ...args) => (await execute(process.execPath, [`scripts/${script}.mjs`, '--emulator', ...args], {
     env: { ...process.env, GCLOUD_PROJECT: projectId }
@@ -685,17 +989,6 @@ test('migration rehearsal isolates artifacts, resumes provisioning and reverses 
     const copied = await isolatedDb.doc('invitations/historical').get();
     assert.equal(copied.get('recipientUid'), historicalUid);
     assert.equal(copied.get('dispatchable'), false);
-
-    const options = { db: isolatedDb, auth: isolatedAuth, mentorKey: key, operatorUid: 'operator', subject: 'mentor',
-      fields: ['email', 'summaryEn'], consentRef: 'synthetic-approved-fixture' };
-    const reviewed = await publishAssignmentProfile(options);
-    await assert.rejects(publishAssignmentProfile({ ...options, confirmation: 'wrong' }), /Approval hash differs/);
-    await publishAssignmentProfile({ ...options, confirmation: reviewed.hash });
-    const projection = isolatedDb.doc(`menteeSharedMentorProfiles/${key}`);
-    assert.equal((await projection.get()).get('summaryEn'), 'Reviewed profile text');
-    assert.equal((await projection.get()).get('phone'), undefined);
-    // The trusted publisher is a separate operation. Remove its fixture output before testing executor-only rollback.
-    await projection.delete();
 
     await command('migration-execute', '--rollback', '--backup', backup, '--plan', plan, '--confirm', `rollback:${hash}`);
     assert.deepEqual((await isolatedDb.doc('matches/original').get()).data(), initial);

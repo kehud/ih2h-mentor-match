@@ -28,6 +28,8 @@ Support mentors and mentees after matching. Capture useful signals through light
 | F-014 | Weekly Digest | Summarize relevant relationship activity and next steps for approved recipients. |
 | F-015 | Continuous Learning | Use reviewed outcome patterns to propose improvements to the program. |
 
+The canonical mentee ownership release is implemented locally. Production rollout requires the guarded metadata backfill and coordinated client, rules, and worker release. Legacy retirement follows reconciliation and separate approval. [Migration plan](docs/MIGRATION_PLAN.md#canonical-mentee-ownership-release)
+
 ### Mentor Portal MVP Phase 1
 
 Give staff a cohort-scoped view of mentees, mentors, and saved selections
@@ -50,6 +52,8 @@ assignment. Reuse the existing approved profile or populate the account name on
 confirmation. Track successful delivery and follow-up per assignment.
 
 ### Database Architecture & Migration
+
+The approved end state retains seven business collections and the reset and migration journals. The additive migration is applied. Pending work includes rollout of approved direct-profile reads and assignment disclosures, canonical selection locks and recommendation visibility, trusted publisher and invitation-tool cutover, and verified legacy retirement. No hosted profile endpoint is planned. See the [cutover plan](docs/FLOWS.md#approved-cutover-plan).
 
 Move mentors and mentees toward symmetric profiles keyed by their Firebase
 Auth UIDs. Make the assignment the source of truth for the active

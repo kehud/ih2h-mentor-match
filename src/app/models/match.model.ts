@@ -6,8 +6,8 @@ export type LegacyLocalizedField<T> = LocalizedField<T> | T;
 export interface Match {
   id?: string;
 
-  menteeId: string;
-  menteeUid?: string;
+  menteeUid: string;
+  menteeId?: string;
   mentorUid?: string;
   mentorKey: string;
 
@@ -28,6 +28,6 @@ export interface Match {
 }
 
 
-export function matchBelongsTo(match: Partial<Pick<Match, 'menteeId' | 'menteeUid'>>, uid: string): boolean {
-  return match.menteeId === uid && (match.menteeUid === undefined || match.menteeUid === uid);
+export function matchBelongsTo(match: Partial<Pick<Match, 'menteeUid'>>, uid: string): boolean {
+  return typeof match.menteeUid === 'string' && match.menteeUid === uid;
 }

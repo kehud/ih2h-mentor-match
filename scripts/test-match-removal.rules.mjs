@@ -8,7 +8,7 @@ import { deleteDoc, deleteField, doc, getDoc, runTransaction, serverTimestamp, w
 
 let environment;
 let admin;
-const matchData = { menteeId: 'mentee-a', mentorKey: 'mentor-a', decision: 'pending', rank: 1 };
+const matchData = { menteeUid: 'mentee-a', mentorKey: 'mentor-a', decision: 'pending', rank: 1 };
 
 before(async () => {
   assert.ok(process.env.FIRESTORE_EMULATOR_HOST, 'A local Firestore emulator is required.');
@@ -34,7 +34,7 @@ beforeEach(async () => {
   await seed('users/mentee-a', { role: 'mentee' });
   await seed('mentees/mentee-a', { email: 'a@example.test' });
   await seed('matches/match-a', matchData);
-  await seed('matches/match-b', { ...matchData, menteeId: 'mentee-b' });
+  await seed('matches/match-b', { ...matchData, menteeUid: 'mentee-b' });
   await seed('adminMentors/mentor-a', { mentorFullName: 'Mentor A' });
 });
 
@@ -62,9 +62,9 @@ test('blocks the selected decision even without an assignment record', async () 
   await assertFails(deleteDoc(doc(admin, 'matches/match-a')));
 });
 
-for (const selection of [{ selectedMatchId: 'match-a' }, { selectedMentorKey: 'mentor-a' }]) {
-  test(`blocks a profile selection via ${Object.keys(selection)[0]}`, async () => {
-    await seed('mentees/mentee-a', selection);
+for (const selection of [{ matchId: 'match-a', mentorKey: 'other-mentor' }, { matchId: 'other-match', mentorKey: 'mentor-a' }]) {
+  test(`blocks deletion when either canonical lock pointer overlaps ${JSON.stringify(selection)}`, async () => {
+    await seed('users/mentee-a', { role: 'mentee', selection });
     await assertFails(deleteDoc(doc(admin, 'matches/match-a')));
   });
 }
@@ -77,13 +77,13 @@ for (const menteeUid of ['mentee-a', 'mentee-b']) {
 }
 
 test('allows removal of another candidate when a different mentor is selected', async () => {
-  await seed('mentees/mentee-a', { selectedMatchId: 'other-match', selectedMentorKey: 'other-mentor' });
+  await seed('users/mentee-a', { role: 'mentee', selection: { matchId: 'other-match', mentorKey: 'other-mentor' } });
   await seed('mentorAssignments/other-mentor', { menteeUid: 'mentee-a' });
   await assertSucceeds(deleteDoc(doc(admin, 'matches/match-a')));
 });
 
-test('fails closed for a missing mentee profile', async () => {
-  await environment.withSecurityRulesDisabled(context => deleteDoc(doc(context.firestore(), 'mentees/mentee-a')));
+test('fails closed for a missing mentee account', async () => {
+  await environment.withSecurityRulesDisabled(context => deleteDoc(doc(context.firestore(), 'users/mentee-a')));
   await assertFails(deleteDoc(doc(admin, 'matches/match-a')));
 });
 
@@ -96,10 +96,8 @@ test('an assignment saved after the panel loaded still blocks deletion', async (
 
 test('cannot delete a match while selecting it in the same batch', async () => {
   const batch = writeBatch(admin);
-  batch.set(doc(admin, 'mentorAssignments/mentor-a'), { menteeUid: 'mentee-a', assignedAt: serverTimestamp() });
-  batch.update(doc(admin, 'mentees/mentee-a'), {
-    selectedMatchId: 'match-a', selectedMentorKey: 'mentor-a', selectedMentorRank: 1, selectedAt: serverTimestamp()
-  });
+  batch.set(doc(admin, 'mentorAssignments/mentor-a'), { menteeUid: 'mentee-a', assignedAt: serverTimestamp(), matchId: 'match-a' });
+  batch.update(doc(admin, 'users/mentee-a'), { selection: { matchId: 'match-a', mentorKey: 'mentor-a' }, firstSelectionAt: serverTimestamp() });
   batch.delete(doc(admin, 'matches/match-a'));
   await assertFails(batch.commit());
 });
@@ -119,24 +117,26 @@ test('transaction deletes only its match', async () => {
 
 test('preserves selection and clearing flows; removal requires clearing first', async () => {
   const matchRef = doc(admin, 'matches/match-a');
-  const menteeRef = doc(admin, 'mentees/mentee-a');
   const assignmentRef = doc(admin, 'mentorAssignments/mentor-a');
+  const userRef = doc(admin, 'users/mentee-a');
   const select = writeBatch(admin);
-  select.set(assignmentRef, { menteeUid: 'mentee-a', assignedAt: serverTimestamp() });
-  select.update(menteeRef, {
-    selectedMatchId: 'match-a', selectedMentorKey: 'mentor-a', selectedMentorRank: 1, selectedAt: serverTimestamp()
-  });
+  select.set(assignmentRef, { menteeUid: 'mentee-a', assignedAt: serverTimestamp(), matchId: 'match-a' });
   select.update(matchRef, { decision: 'selected' });
+  select.update(userRef, { selection: { matchId: matchRef.id, mentorKey: 'mentor-a' }, firstSelectionAt: serverTimestamp() });
   await assertSucceeds(select.commit());
   await assertFails(deleteDoc(matchRef));
 
   const clear = writeBatch(admin);
   clear.delete(assignmentRef);
-  clear.update(menteeRef, {
-    selectedMatchId: deleteField(), selectedMentorKey: deleteField(),
-    selectedMentorRank: deleteField(), selectedAt: deleteField()
-  });
   clear.update(matchRef, { decision: 'pending' });
+  clear.update(userRef, { selection: deleteField() });
   await assertSucceeds(clear.commit());
+  assert.equal((await getDoc(userRef)).get('selection'), undefined);
   await assertSucceeds(deleteDoc(matchRef));
+});
+
+
+test('canonical selection blocks removal even if the legacy pointers and assignment are missing', async () => {
+  await seed('users/mentee-a', { role: 'mentee', selection: { matchId: 'match-a', mentorKey: 'mentor-a' } });
+  await assertFails(deleteDoc(doc(admin, 'matches/match-a')));
 });

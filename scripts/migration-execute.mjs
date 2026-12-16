@@ -8,7 +8,7 @@ import {
   digest, ensurePrivateDirectory, findUser, initializeScriptFirebase, privatePath,
   mentorIdentityCompatible, provisionAccount, reserveProvisioning, writeOnce
 } from './firebase-script-utils.mjs';
-import { authInventory, cohort, encode, inventoryCollections, outputRoot, plan, project } from './migration-recovery.mjs';
+import { authInventory, cohort, encode, inventoryCollections, outputRoot, plan, project, sameFirestoreValue } from './migration-recovery.mjs';
 import { readMigrationWorkbook } from './migration-workbook-v2.mjs';
 
 const maxBackupAge = 2 * 60 * 60 * 1000;
@@ -109,7 +109,7 @@ function fillFields(before, desired, nested) {
   for (const [key, value] of Object.entries(desired)) {
     if (!Object.hasOwn(result, key)) result[key] = value;
     else if (nested && isMap(result[key]) && isMap(value)) result[key] = fillFields(result[key], value, true);
-    else requireCondition(equal(encode(result[key]), encode(value)), 'Existing target field conflicts with the plan.');
+    else requireCondition(sameFirestoreValue(result[key], value), 'Existing target field conflicts with the plan.');
   }
   return result;
 }
@@ -164,7 +164,7 @@ function changedLeaves(before, after, prefix = []) {
     const field = [...prefix, key];
     if (!Object.hasOwn(before, key)) return [{ field, value }];
     if (isMap(before[key]) && isMap(value)) return changedLeaves(before[key], value, field);
-    return equal(encode(before[key]), encode(value)) ? [] : [{ field, value }];
+    return sameFirestoreValue(before[key], value) ? [] : [{ field, value }];
   });
 }
 

@@ -38,6 +38,22 @@ export function encode(value) {
   throw new Error('Unsupported Firestore value type. Backup is incomplete.');
 }
 
+// The SDK writes safe integral Numbers as integers and reads them as BigInt
+// with useBigInt enabled. This equivalence is for comparisons only.
+export function comparableValue(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && !Object.is(value, -0)) return BigInt(value);
+  if (Array.isArray(value)) return value.map(comparableValue);
+  if (value && [null, Object.prototype].includes(Object.getPrototypeOf(value))) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, comparableValue(item)]));
+  }
+  return value;
+}
+
+export function sameFirestoreValue(left, right) {
+  if (left === undefined || right === undefined) return left === right;
+  return JSON.stringify(encode(comparableValue(left))) === JSON.stringify(encode(comparableValue(right)));
+}
+
 export async function authInventory(auth) {
   const accounts = [];
   let token;
@@ -141,7 +157,7 @@ function migrationOperations(live, accounts, mentorLinks, protectedAssignments, 
     for (const [key, value] of Object.entries(fields)) {
       const prior = doc.get(key);
       if (prior === undefined) missing[key] = value;
-      else if (JSON.stringify(encode(prior)) !== JSON.stringify(encode(value))) {
+      else if (!sameFirestoreValue(prior, value)) {
         holds.push({ path: doc.ref.path, field: key, reason: 'Conflicting existing value; preserve it' });
         return null;
       }
@@ -341,7 +357,7 @@ export async function plan(db, auth, workbook, workbookHash, ignoredAuthUids = n
       && (assignment.get('matchId') === undefined || assignment.get('matchId') === matchId)
       && assignedAt instanceof Timestamp
       && (selectedAt === undefined || (selectedAt instanceof Timestamp && selectedAt.isEqual(assignedAt)))
-      && (selectedRank === undefined || selectedRank === match.get('rank'));
+      && (selectedRank === undefined || sameFirestoreValue(selectedRank, match.get('rank')));
     if (!consistent) issues.push({ path: assignment.ref.path, reason: 'Assignment and selection do not reconcile' });
     return { mentorKey, menteeUid, matchId, consistent, assignedAt: encode(assignment.get('assignedAt') ?? null),
       invitationId: assignment.get('invitationId') ?? null, assignmentVersion: precondition(assignment),

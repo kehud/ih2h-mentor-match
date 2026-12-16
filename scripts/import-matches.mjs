@@ -202,7 +202,7 @@ async function importMentee(db, group, user, dryRun) {
       return { changes, conflicts };
     }
 
-    if (!assignments.empty || selectionFields.some(field => mentee.get(field) !== undefined)
+    if (!assignments.empty || role.get('selection') !== undefined || selectionFields.some(field => mentee.get(field) !== undefined)
         || existing.docs.some(doc => doc.get('decision') === 'selected')) {
       return { changes, conflicts: [...conflicts, 'V1 skipped a protected selection or assignment'] };
     }

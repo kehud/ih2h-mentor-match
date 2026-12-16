@@ -1,6 +1,18 @@
 # Additive Firestore migration plan
 
-The [target schema and access contract](DATABASE_SCHEMA.md#target-schema-and-access-contract) defines the document paths and field authority. The [recovery runbook](FLOWS.md#backup-and-rollback) covers backup limitations. The planner emits proposals for review. The executor requires an explicit confirmation bound to the approved plan hash. No execution has taken place.
+The [target schema and access contract](DATABASE_SCHEMA.md#target-schema-and-access-contract) defines path and field authority. The additive migration was applied on 4 December 2026. The direct-profile and invitation cutover was reported deployed on 9 December. The [canonical mentee ownership release](#canonical-mentee-ownership-release) and legacy retirement remain pending in production. The earlier plan and recovery procedures below are retained for audit and rollback.
+
+
+## Final cutover backfill
+
+The 6 December read-only run of `scripts/migration-cutover.mjs` found 78 additions and zero holds: 70 recommendation lookups, seven selection locks, and one recipient disclosure. The existing invitation history copy already reconciled. That plan is retained as historical evidence. Use the current ownership release procedure for the next production change. Review the private plan and audit recommendation snapshots for contact text. The backfill leaves identities, credentials, original matches and assignments, legacy profiles and job records untouched. It adds only agreed selection locks, recommendation lookups, approved recipient disclosures and missing non-dispatchable history copies. It does not publish private intake into canonical profiles. Use the separate [UID-based preview and confirmation workflow](FLOWS.md#enrich-a-canonical-profile-by-uid) for approved enrichment.
+
+- **Preview.** Run `node scripts/migration-cutover.mjs --live --dry-run` for a read-only production plan, or use `--emulator` with loopback Auth and Firestore. The owner-only plan contains source versions, additions and holds. Exit 2 means review is required. Keep the artifact private.
+- **Apply.** Follow the [invitation gate](FLOWS.md#invitation-cutover-gate). Pause legacy and canonical approval and delivery, drain unresolved jobs, and capture a fresh backup using the recovery tool. Pass the generated `--plan` and original `--backup` with `--apply --confirm apply:<plan-hash> --workers-drained`. Live apply also requires `--verified-rules-sha256`. The tool matches backup versions, revalidates the plan in the transaction, and atomically writes the additions and receipt. Repeat apply reconciles the receipt and does not create duplicate records.
+- **Reconcile.** Run with `--reconcile --plan <file>` against the same target. The command verifies the receipt, exact target values and versions, and Auth identity evidence. It reports changed non-target source versions for review before reader cutover. Approval and delivery stay paused until the reconciliation is accepted.
+- **Rollback.** Pause approvals and both workers again. Pass the same plan and backup with `--rollback --confirm rollback:<plan-hash> --workers-drained` and the live rules hash when applicable. The rollback removes only journaled additions that still match their apply values and versions. It refuses changed targets, new descendants and in-flight delivery. Original records, Auth, and receipts remain. Legacy retirement is a separate operation.
+
+The additive planner and executor compare safe integral workbook numbers with Firestore integer reads for repeat-apply equality. Backups and invitation history retain the typed representation, and comparison preserves negative zero and unsafe integer distinctions.
 
 ## Read-only inventory and output
 
@@ -17,7 +29,7 @@ The previous report counted only missing cohort values as proposals. All 10 work
 
 ## Execution order and dependencies
 
-| Stage | Future operation and prerequisites |
+| Stage | Additive operation and prerequisites |
 | --- | --- |
 | Recovery baseline | Verify fresh backup and rules release, agree on a write pause, and reconcile Auth metadata against Firestore. Resolve all holds and reconcile selection markers, selected matches, and assignments. Retain the pre-migration readers and preserve source paths. |
 | 31 mentor accounts | Reuse the mentee import provisioning mechanism from `scripts/import-matches.mjs`. Look up exact normalized email, reserve a UID and random initial password in a private durable journal before creating a missing account, and re-read Auth by email after an uncertain result. Reuse a matching existing mentor UID and its credentials. Require a verified role, no competing binding or mentee identity, and operator review of unexpected concurrent accounts. Keep Gmail aliases distinct. Provisioning creates no invitation job, setup link, or email. |
@@ -77,3 +89,14 @@ Before execution, verify backup hashes and readability, record the deployed rule
 Journal operation IDs, before-values, target versions, and the outcome of each Auth create. On rollback, pause affected writers, restore compatible readers and access gates, and reverse only migration-owned fields whose post-write versions still match. Preserve newer selections, activity and delivery evidence. Review access for newly provisioned accounts individually. Keep existing accounts intact.
 
 Verify every original UID and provider, unchanged credential settings and representative existing sign-ins, exact original match IDs/ranks/scores/decisions/timestamps, selection and assignment identity, revocation on reassignment, invitation IDs and delivery evidence, and denial of participant reads for private intake and jobs. Confirm provisioning generated no invitation jobs or emails. Record counts, any deliberate exclusions, and version mismatches before closing rollback.
+
+
+## Canonical mentee ownership release
+
+The canonical profile and invitation cutover was reported deployed on 9 December 2026. This subsequent ownership release is implemented locally. The last audit found 70 canonical match owners and 7 reconciled locks. The expected metadata gaps were 15 status fields, 14 creation timestamps and 5 first-selection timestamps, with no legacy feedback counters. Refresh these figures during the write pause.
+
+1. Stop the trusted invitation worker, pause client writes, and stop trusted jobs that can change accounts, matches or assignments. Take a fresh backup with `node scripts/migration-recovery.mjs --live --backup`.
+2. Run `node scripts/migration-mentee-metadata.mjs --live --dry-run`. Require zero holds. Reconcile any ownership, lock, identity or metadata conflicts before applying. The preview validates canonical match ownership and active selection/assignment consistency and lists the field count, user count and confirmation hash.
+3. With Auth and data writers still paused, run `node scripts/migration-mentee-metadata.mjs --live --confirm <preview-sha256>`. The transaction rereads source and target, copies only missing approved metadata and preserves the Firestore value types. The preview hash is pinned to the target, identities and staged document versions. Run the dry run again and require zero pending fields and zero holds.
+4. Release Hosting and final rules together under the existing write-pause procedure. Coordinate refresh of old sessions before permitting writes, since the old client writes legacy pointers and the new rules reject those operations. Verify match ownership and denied cross-user access, passed recommendation visibility, feedback cap, atomic selection and admin clear, and assigned access revocation with approved test accounts. Resume only the canonical invitation worker after reconciling pending work.
+5. Keep the backup and legacy fields. A rollback before canonical writes can restore the previous client/rules. If canonical writes occurred, pause writers again and reconcile the lock, assignment, match, feedback and first-event state against the backup before reopening traffic on the previous client/rules. Preserve invitation history and never replay delivery during rollback.

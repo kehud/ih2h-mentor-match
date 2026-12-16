@@ -15,6 +15,7 @@ import type { AppRole } from '../models/app-user.model';
 export class AuthService {
   private readonly auth = inject(Auth);
   private readonly firestore = inject(Firestore);
+  private resolvedRole: { uid: string; role: AppRole | null } | null = null;
   private knownRole: { uid: string; role: AppRole } | null = null;
 
   async getRestoredUser(): Promise<User | null> {
@@ -35,6 +36,7 @@ export class AuthService {
   async logout(): Promise<void> {
     await signOut(this.auth);
     this.knownRole = null;
+    this.resolvedRole = null;
   }
 
   rememberRole(uid: string, role: AppRole): void {
@@ -43,16 +45,26 @@ export class AuthService {
 
   async getRole(uid: string): Promise<AppRole | null> {
     if (this.knownRole?.uid === uid) {
+      this.resolvedRole = this.knownRole;
       return this.knownRole.role;
     }
 
+    let role: AppRole | null = null;
     try {
       const profile = await getDoc(doc(this.firestore, 'users', uid));
-      const role = profile.get('role');
-      return role === 'admin' || role === 'mentee' || role === 'mentor' ? role : null;
+      const storedRole = profile.get('role');
+      if (storedRole === 'admin' || storedRole === 'mentee' || storedRole === 'mentor') {
+        role = storedRole;
+      }
     } catch {
-      return null;
+      // A failed role lookup leaves the role unknown.
     }
+    if (this.uid === uid) this.resolvedRole = { uid, role };
+    return role;
+  }
+
+  get currentRole(): AppRole | null {
+    return this.resolvedRole?.uid === this.uid ? this.resolvedRole?.role ?? null : null;
   }
 
   get currentUser(): User | null {

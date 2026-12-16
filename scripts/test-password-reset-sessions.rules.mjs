@@ -36,7 +36,7 @@ before(async () => {
     batch.set(doc(db, 'users', mentee), { role: 'mentee' });
     batch.set(doc(db, 'users', admin), { role: 'admin' });
     batch.set(doc(db, 'mentees', mentee), { cohort: 'Demo' });
-    batch.set(doc(db, 'matches', 'demo-match'), { menteeId: mentee, decision: 'pending' });
+    batch.set(doc(db, 'matches', 'demo-match'), { menteeUid: mentee, decision: 'pending' });
     batch.set(doc(db, 'mentorAssignments', 'demo-mentor'), { menteeUid: mentee });
     batch.set(doc(db, 'adminMentors', 'demo-mentor'), { name: 'Mentor' });
     await batch.commit();

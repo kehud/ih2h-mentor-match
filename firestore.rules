@@ -37,45 +37,73 @@ service cloud.firestore {
       return user == null || user.data.get('role', null) != 'mentor';
     }
 
-    // The final mentor choice is one atomic operation. Every participating
-    // document must point to the same owned match, mentor, and mentee.
-    function hasFinalSelection(menteeId, mentorKey, matchId) {
+    function selectionPointsTo(selection, matchId, mentorKey) {
+      return selection is map && selection.keys().hasOnly(['matchId', 'mentorKey'])
+             && selection.get('matchId', null) == matchId && selection.get('mentorKey', null) == mentorKey;
+    }
+
+    function ownsCanonicalMentee(uid) {
+      return sessionAllowed() && request.auth.uid == uid
+             && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'mentee';
+    }
+
+    function changesSelectionLock(uid) {
+      let before = resource.data.get('selection', null);
+      let after = request.resource.data.get('selection', null);
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.role == 'mentee'
+             && (after is map && after.get('matchId', null) is string && after.get('mentorKey', null) is string
+                 ? changed.hasOnly(['selection', 'firstSelectionAt'])
+                   && preservesFirstEvent('firstSelectionAt')
+                   && (isAdmin() || ownsCanonicalMentee(uid))
+                   && hasFinalSelection(uid, after.mentorKey, after.matchId)
+                 : changed.hasOnly(['selection'])
+                   && before is map && before.get('matchId', null) is string && before.get('mentorKey', null) is string
+                   && isAdmin() && hasClearedFinalSelection(uid, before.mentorKey, before.matchId));
+    }
+
+    function currentSelection(uid) {
+      let user = get(/databases/$(database)/documents/users/$(uid));
+      return user == null ? {} : user.data.get('selection', {});
+    }
+
+    function canRemoveUnselectedMatch(uid, matchId, mentorKey) {
+      let user = get(/databases/$(database)/documents/users/$(uid));
+      let selection = user.data.get('selection', {});
+      return user != null && user.data.role == 'mentee'
+             && selection is map && selection.get('matchId', null) != matchId
+             && selection.get('mentorKey', null) != mentorKey;
+    }
+
+    function hasFinalSelection(uid, mentorKey, matchId) {
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      let before = get(userPath);
+      let user = getAfter(userPath);
       let assignment = getAfter(/databases/$(database)/documents/mentorAssignments/$(mentorKey));
-      let profile = getAfter(/databases/$(database)/documents/mentees/$(menteeId));
       let recommendation = getAfter(/databases/$(database)/documents/matches/$(matchId));
-      return assignment != null && profile != null && recommendation != null
-             && assignment.data.menteeUid == menteeId
-             && assignment.data.assignedAt == request.time
-             && profile.data.selectedMatchId == matchId
-             && profile.data.selectedMentorKey == mentorKey
-             && profile.data.selectedAt == request.time
-             && profile.data.selectedMentorRank == recommendation.data.rank
-             && recommendation.data.menteeId == menteeId
-             && recommendation.data.mentorKey == mentorKey
-             && recommendation.data.decision == 'selected'
-             && validAssignmentReferences(assignment.data, recommendation.data, matchId, mentorKey, menteeId);
+      return before != null && before.data.role == 'mentee' && !('selection' in before.data)
+             && user != null && user.data.firstSelectionAt is timestamp
+             && selectionPointsTo(user.data.get('selection', null), matchId, mentorKey)
+             && assignment != null && assignment.data.menteeUid == uid && assignment.data.assignedAt == request.time
+             && recommendation != null && recommendation.data.menteeUid == uid
+             && recommendation.data.mentorKey == mentorKey && recommendation.data.decision == 'selected'
+             && assignment.data.matchId == matchId
+             && assignment.data.get('mentorUid', null) == recommendation.data.get('mentorUid', null)
+             && (!('mentorUid' in assignment.data) || (assignment.data.mentorUid is string
+                  && mentorOwnsKey(assignment.data.mentorUid, mentorKey)));
     }
 
-    function validAssignmentReferences(assignment, recommendation, matchId, mentorKey, menteeUid) {
-      return recommendation.get('menteeUid', menteeUid) == menteeUid
-             && assignment.get('matchId', matchId) == matchId
-             && (!('mentorUid' in assignment) || (
-                  'matchId' in assignment
-                  && assignment.mentorUid is string
-                  && assignment.mentorUid == recommendation.get('mentorUid', null)
-                  && get(/databases/$(database)/documents/mentorBindings/$(mentorKey)).data.uid == assignment.mentorUid
-                ));
-    }
-
-    function hasClearedFinalSelection(menteeId, mentorKey, matchId) {
-      let profile = getAfter(/databases/$(database)/documents/mentees/$(menteeId));
+    function hasClearedFinalSelection(uid, mentorKey, matchId) {
+      let assignmentPath = /databases/$(database)/documents/mentorAssignments/$(mentorKey);
+      let assignment = get(assignmentPath);
+      let user = getAfter(/databases/$(database)/documents/users/$(uid));
       let recommendation = getAfter(/databases/$(database)/documents/matches/$(matchId));
-      return !existsAfter(/databases/$(database)/documents/mentorAssignments/$(mentorKey))
-             && profile != null && recommendation != null
-             && !profile.data.keys().hasAny(['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'])
-             && recommendation.data.menteeId == menteeId
-             && recommendation.data.mentorKey == mentorKey
-             && recommendation.data.decision == 'pending';
+      return selectionPointsTo(currentSelection(uid), matchId, mentorKey)
+             && assignment != null && assignment.data.menteeUid == uid
+             && assignment.data.get('matchId', matchId) == matchId && !existsAfter(assignmentPath)
+             && user != null && !('selection' in user.data)
+             && recommendation != null && recommendation.data.menteeUid == uid
+             && recommendation.data.mentorKey == mentorKey && recommendation.data.decision == 'pending';
     }
 
     function preservesFirstEvent(field) {
@@ -85,18 +113,17 @@ service cloud.firestore {
                  && request.resource.data[field] == request.time);
     }
 
-    function isBoundMentor(mentorKey) {
-      let user = get(/databases/$(database)/documents/users/$(request.auth.uid));
-      return sessionAllowed()
-             && user.data.role == 'mentor'
-             && user.data.mentorKey == mentorKey
-             && get(/databases/$(database)/documents/mentorBindings/$(mentorKey)).data.uid == request.auth.uid;
+    function mentorOwnsKey(uid, mentorKey) {
+      let user = get(/databases/$(database)/documents/users/$(uid));
+      return user != null && user.data.role == 'mentor' && user.data.mentorKey == mentorKey;
     }
 
-    // The opaque key and reverse binding still authorize access during the
-    // overlap. An added UID may constrain that access, never grant it.
+    function isBoundMentor(mentorKey) {
+      return sessionAllowed() && mentorOwnsKey(request.auth.uid, mentorKey);
+    }
+
     function currentMentorUid(assignment) {
-      return assignment.get('mentorUid', request.auth.uid) == request.auth.uid;
+      return assignment.get('mentorUid', null) == request.auth.uid;
     }
 
     function allowedSharedText(profile, field) {
@@ -164,16 +191,18 @@ service cloud.firestore {
     function accountDisplayName(mentee) {
       let first = mentee.get('firstName', '');
       let last = mentee.get('lastName', '');
-      return first == '' ? last : (last == '' ? first : first + ' ' + last);
+      return mentee.get('displayName', '') != '' ? mentee.displayName
+             : first == '' ? last : (last == '' ? first : first + ' ' + last);
     }
 
     function createInvitationProfile(mentorKey) {
       let assignmentPath = /databases/$(database)/documents/mentorAssignments/$(mentorKey);
       let assignment = getAfter(assignmentPath).data;
-      let mentee = get(/databases/$(database)/documents/mentees/$(assignment.menteeUid)).data;
+      let mentee = get(/databases/$(database)/documents/menteeProfiles/$(assignment.menteeUid)).data;
       let profile = request.resource.data;
       return invitationOperator() && nameOnlyProfile(profile)
              && approvedProfileIdentity(profile, assignment)
+             && mentee.uid == assignment.menteeUid
              && profile.displayName == accountDisplayName(mentee)
              && !profile.displayName.matches('.*@.*')
              && profile.approvedAt == request.time
@@ -195,8 +224,14 @@ service cloud.firestore {
                   (samePortalAssignment(resource.data) ? resource.data.firstPortalAccessAt : request.time)
              && isBoundMentor(mentorKey)
              && currentMentorUid(resource.data)
-             && approvedSharedProfile(
-                  get(/databases/$(database)/documents/mentorSharedProfiles/$(mentorKey)).data, resource.data);
+             && ((resource.data.get('mentorUid', null) == request.auth.uid
+                   && mentorCanReadMentee(resource.data.menteeUid)
+                   && exists(/databases/$(database)/documents/menteeProfiles/$(resource.data.menteeUid))
+                   && shareableRoleProfile(resource.data.menteeUid,
+                        get(/databases/$(database)/documents/menteeProfiles/$(resource.data.menteeUid)).data))
+                 || (exists(/databases/$(database)/documents/mentorSharedProfiles/$(mentorKey))
+                     && approvedSharedProfile(
+                          get(/databases/$(database)/documents/mentorSharedProfiles/$(mentorKey)).data, resource.data)));
     }
 
     function invitationOperator() {
@@ -211,25 +246,33 @@ service cloud.firestore {
 
     match /mentorInvitations/{id} {
       allow get: if invitationOperator();
-      allow create: if invitationOperator()
-                    && validApprovalRequest(id, request.resource.data)
-                    && validApproval(id, request.resource.data);
-    }
-
-    // Unified history is available to the same operators by exact ID. The
-    // worker and migration use the Admin SDK for all writes.
-    match /invitations/{id} {
-      allow get: if invitationOperator();
       allow list, write: if false;
     }
 
-    function sameSentInvitation(invitation, id) {
-      let previous = get(/databases/$(database)/documents/mentorInvitations/$(id)).data;
+    match /invitations/{id} {
+      allow get: if invitationOperator();
+      allow create: if invitationOperator()
+                    && validApprovalRequest(id, request.resource.data)
+                    && !exists(/databases/$(database)/documents/mentorInvitations/$(id))
+                    && validApproval(id, request.resource.data);
+      allow list, update, delete: if false;
+    }
+
+    function sentInvitationMatches(invitation, previous) {
       return previous.state == 'sent'
              && previous.mentorKey == invitation.mentorKey
              && previous.menteeUid == invitation.menteeUid
              && previous.assignedAt == invitation.assignedAt
              && previous.recipient == invitation.recipient;
+    }
+
+    function sameSentInvitation(invitation, id) {
+      let previous = get(/databases/$(database)/documents/invitations/$(id));
+      return previous != null && previous.data.get('dispatchable', false) == true
+             ? previous.data.kind == 'mentor' && sentInvitationMatches(invitation, previous.data)
+             : (previous == null || (previous.data.kind == 'mentor'
+                && previous.data.dispatchable == false && previous.data.sourcePath == 'mentorInvitations/' + id))
+               && sentInvitationMatches(invitation, get(/databases/$(database)/documents/mentorInvitations/$(id)).data);
     }
 
     function validInvitationStart(invitation, assignment) {
@@ -243,7 +286,8 @@ service cloud.firestore {
     }
 
     function validApprovalRequest(id, invitation) {
-      return invitation.keys().hasOnly(['mentorKey','menteeUid','assignedAt','recipient','approvedBy','approvedAt','state','resendOf'])
+      return invitation.keys().hasOnly(['kind','dispatchable','mentorKey','menteeUid','assignedAt','recipient','approvedBy','approvedAt','state','resendOf'])
+             && invitation.kind == 'mentor' && invitation.dispatchable == true
              && id.matches('[a-zA-Z0-9]{20}')
              && invitation.mentorKey is string && invitation.menteeUid is string
              && invitation.assignedAt is timestamp
@@ -263,19 +307,34 @@ service cloud.firestore {
              && after.invitationId == id && after.invitationState == 'approved'
              && !samePortalAssignment(assignment)
              && validInvitationStart(invitation, assignment)
-             && get(/databases/$(database)/documents/mentees/$(uid)).data.selectedMentorKey == key
-             && invitation.recipient == get(/databases/$(database)/documents/adminMentors/$(key)).data.mentorEmail
+             && invitationSelection(uid, key, assignment)
+             && assignment.get('mentorUid', null) is string
+             && canonicalInvitationRecipient(assignment.mentorUid, key, invitation.recipient)
              && approvedSharedProfile(getAfter(/databases/$(database)/documents/mentorSharedProfiles/$(key)).data, assignment);
+    }
+
+    function canonicalInvitationRecipient(uid, key, recipient) {
+      let mentor = get(/databases/$(database)/documents/users/$(uid));
+      return mentor != null && mentor.data.role == 'mentor'
+             && mentor.data.mentorKey == key && mentor.data.email == recipient;
+    }
+
+    function invitationSelection(uid, key, assignment) {
+      let selection = currentSelection(uid);
+      return selection is map && selection.get('matchId', null) is string
+             && assignment.get('matchId', null) is string
+             && selectionPointsTo(selection, assignment.matchId, key);
     }
 
     function attachesApproval(key) {
       let id = request.resource.data.invitationId;
-      let job = /databases/$(database)/documents/mentorInvitations/$(id);
+      let job = /databases/$(database)/documents/invitations/$(id);
       return id is string && id != resource.data.get('invitationId', null)
              && request.resource.data.invitationState == 'approved'
              && request.resource.data.invitationApprovedAt == request.time
              && invitationOperator()
-             && !exists(job) && getAfter(job).data.mentorKey == key;
+             && !exists(job) && getAfter(job).data.mentorKey == key
+             && getAfter(job).data.kind == 'mentor' && getAfter(job).data.dispatchable == true;
     }
 
     match /mentorBindings/{mentorKey} {
@@ -301,7 +360,7 @@ service cloud.firestore {
       let assignment = get(/databases/$(database)/documents/mentorAssignments/$(mentorKey)).data;
       return assignment.menteeUid == request.auth.uid
              && assignment.mentorUid is string
-             && get(/databases/$(database)/documents/mentorBindings/$(mentorKey)).data.uid == assignment.mentorUid
+             && mentorOwnsKey(assignment.mentorUid, mentorKey)
              && (resource == null || (
                   resource.data.mentorUid == assignment.mentorUid
                   && resource.data.approvedAt is timestamp
@@ -319,7 +378,8 @@ service cloud.firestore {
     // dashboard's mentee exclusion and last-login display. Role and invitation
     // permissions are managed by trusted operators, outside client writes.
     match /users/{userId} {
-      allow get: if sessionAllowed() && request.auth.uid == userId;
+      allow get: if (sessionAllowed() && request.auth.uid == userId)
+                 || (isAdmin() && (resource == null || resource.data.role == 'mentee'));
       allow list: if isAdmin()
                   && (resource.data.role == 'admin' || resource.data.role == 'mentee');
 
@@ -341,7 +401,11 @@ service cloud.firestore {
                         && request.resource.data.firstPortalAccessAt is timestamp
                         && request.resource.data.lastPortalAccessAt == request.time
                         && getAfter(/databases/$(database)/documents/mentorAssignments/$(resource.data.mentorKey))
-                             .data.lastPortalAccessAt == request.time);
+                             .data.lastPortalAccessAt == request.time)
+                    || changesSelectionLock(userId)
+                    || (ownsCanonicalMentee(userId) && !('selection' in resource.data)
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['feedbackActionCount'])
+                        && incrementsFeedback(resource.data, request.resource.data));
       allow create, delete: if false;
     }
 
@@ -353,13 +417,81 @@ service cloud.firestore {
                      && get(/databases/$(database)/documents/users/$(uid)).data.role == role));
     }
 
+    function shareableRoleProfile(uid, profile) {
+      return profile.get('uid', null) == uid && profile.keys().hasOnly([
+        'uid', 'displayName', 'firstName', 'lastName', 'cohort', 'languages',
+        'summaryEn', 'summaryHe', 'personalBackgroundEn', 'personalBackgroundHe',
+        'professionalBackgroundEn', 'professionalBackgroundHe', 'goalsEn', 'goalsHe',
+        'interestsEn', 'interestsHe', 'hobbiesEn', 'hobbiesHe'
+      ]);
+    }
+
+    function currentProfilePair(mentorKey, mentorUid, menteeUid, assignment) {
+      let mentor = get(/databases/$(database)/documents/users/$(mentorUid));
+      let mentee = get(/databases/$(database)/documents/users/$(menteeUid));
+      return mentor != null && mentee != null && assignment != null && assignment.data.get('mentorUid', null) == mentorUid
+             && assignment.data.get('menteeUid', null) == menteeUid
+             && mentor.data.role == 'mentor' && mentor.data.get('mentorKey', null) == mentorKey
+             && mentee.data.role == 'mentee';
+    }
+
+    function ownedRecommendation(mentorKey, mentorUid, menteeUid) {
+      let edge = get(/databases/$(database)/documents/mentorProfiles/$(mentorUid)/recommendationAccess/$(menteeUid));
+      return edge != null && edge.data.matchId is string
+             && recommendationMatches(edge.data.matchId, mentorKey, mentorUid, menteeUid);
+    }
+
+    function recommendationMatches(matchId, mentorKey, mentorUid, menteeUid) {
+      let matchDoc = get(/databases/$(database)/documents/matches/$(matchId));
+      return matchDoc != null && matchDoc.data.mentorUid == mentorUid && matchDoc.data.mentorKey == mentorKey
+             && matchDoc.data.menteeUid == menteeUid;
+    }
+
+    function menteeCanReadMentor(uid) {
+      let mentor = get(/databases/$(database)/documents/users/$(uid));
+      let key = mentor.data.get('mentorKey', null);
+      let caller = request.auth.uid;
+      return mentor.data.role == 'mentor' && key is string
+             && get(/databases/$(database)/documents/users/$(caller)).data.role == 'mentee'
+             && (currentProfilePair(key, uid, caller,
+                   get(/databases/$(database)/documents/mentorAssignments/$(key)))
+                 || ownedRecommendation(key, uid, caller));
+    }
+
+    function mentorCanReadMentee(uid) {
+      let key = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('mentorKey', null);
+      return key is string && currentProfilePair(key, request.auth.uid, uid,
+               get(/databases/$(database)/documents/mentorAssignments/$(key)));
+    }
+
+    function canReadDisclosure(mentorKey, recipientUid) {
+      let assignment = get(/databases/$(database)/documents/mentorAssignments/$(mentorKey));
+      let disclosure = resource == null ? {} : resource.data;
+      return assignment != null && assignment.data.mentorUid is string && assignment.data.menteeUid is string
+             && recipientUid in [assignment.data.mentorUid, assignment.data.menteeUid]
+             && currentProfilePair(mentorKey, assignment.data.mentorUid, assignment.data.menteeUid, assignment)
+             && (resource == null || (disclosure.keys().hasOnly(['assignedAt', 'matchId', 'approvedAt', 'email', 'phone',
+                                          'matchReasonsEn', 'matchReasonsHe'])
+             && disclosure.assignedAt == assignment.data.assignedAt && disclosure.approvedAt is timestamp
+             && disclosure.matchId == assignment.data.matchId
+             && recommendationMatches(disclosure.matchId, mentorKey, assignment.data.mentorUid, assignment.data.menteeUid)
+             && get(/databases/$(database)/documents/matches/$(disclosure.matchId)).data.decision == 'selected'));
+    }
+
+    match /mentorAssignments/{mentorKey}/disclosures/{recipientUid} {
+      allow get: if sessionAllowed() && request.auth.uid == recipientUid && canReadDisclosure(mentorKey, recipientUid);
+      allow list, write: if false;
+    }
+
     match /mentorProfiles/{uid} {
-      allow get: if canGetRoleProfile(uid, 'mentor');
+      allow get: if canGetRoleProfile(uid, 'mentor')
+                 || (sessionAllowed() && shareableRoleProfile(uid, resource.data) && menteeCanReadMentor(uid));
       allow list, write: if false;
     }
 
     match /menteeProfiles/{uid} {
-      allow get: if canGetRoleProfile(uid, 'mentee');
+      allow get: if canGetRoleProfile(uid, 'mentee')
+                 || (sessionAllowed() && shareableRoleProfile(uid, resource.data) && mentorCanReadMentee(uid));
       allow list, write: if false;
     }
 
@@ -382,35 +514,17 @@ service cloud.firestore {
       return prior is int && next is int && next >= 1 && next <= 5 && next == prior + 1;
     }
 
-    function updatesMentee(menteeId) {
-      let before = resource.data;
-      let after = request.resource.data;
-      let changed = after.diff(before).affectedKeys();
-      return changed.hasOnly(['feedbackActionCount'])
-        ? !('selectedMentorKey' in before) && incrementsFeedback(before, after) && ownsMenteeRecord(menteeId)
-        : changed.hasOnly(['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt', 'firstSelectionAt'])
-          && (after.get('selectedMatchId', null) is string
-            ? !before.keys().hasAny(['selectedMatchId', 'selectedMentorKey'])
-              && after.keys().hasAll(['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'])
-              && after.selectedMentorKey is string
-              && preservesFirstEvent('firstSelectionAt')
-              && (isAdmin() || ownsMenteeRecord(menteeId))
-              && hasFinalSelection(menteeId, after.selectedMentorKey, after.selectedMatchId)
-            : !changed.hasAny(['firstSelectionAt'])
-              && before.get('selectedMatchId', null) is string && before.get('selectedMentorKey', null) is string
-              && isAdmin() && hasClearedFinalSelection(menteeId, before.selectedMentorKey, before.selectedMatchId));
-    }
-
     match /mentees/{menteeId} {
       allow read: if isAdmin() || ownsMenteeRecord(menteeId);
-      allow update: if updatesMentee(menteeId);
-      allow create, delete: if false;
+      allow write: if false;
     }
 
     function incrementsMatchFeedback(uid) {
-      let previous = get(/databases/$(database)/documents/mentees/$(uid));
-      let next = getAfter(/databases/$(database)/documents/mentees/$(uid));
-      return previous != null && next != null && incrementsFeedback(previous.data, next.data);
+      let path = /databases/$(database)/documents/users/$(uid);
+      let previous = get(path);
+      let next = getAfter(path);
+      return previous != null && next != null && !('selection' in previous.data)
+             && incrementsFeedback(previous.data, next.data);
     }
 
     function changesMatchDecision(matchId) {
@@ -418,55 +532,33 @@ service cloud.firestore {
       let after = request.resource.data;
       let prior = before.get('decision', null);
       let next = after.get('decision', null);
-      let uid = before.get('menteeId', null);
+      let uid = before.get('menteeUid', null);
       let key = before.get('mentorKey', null);
       return after.diff(before).affectedKeys().hasOnly(['decision'])
              && (next == 'selected'
-               ? uid is string && key is string && (isAdmin() || ownsMenteeRecord(uid))
+               ? uid is string && key is string && (isAdmin() || ownsCanonicalMentee(uid))
                  && hasFinalSelection(uid, key, matchId)
                : ((next == 'passed' && prior in ['pending', 'liked']) || (next == 'pending' && prior == 'passed'))
-                 ? isAdmin() || (uid is string && ownsMenteeRecord(uid) && incrementsMatchFeedback(uid))
+                 ? isAdmin() || (uid is string && ownsCanonicalMentee(uid) && incrementsMatchFeedback(uid))
                  : next == 'pending' && prior == 'selected' && uid is string && key is string
                    && isAdmin() && hasClearedFinalSelection(uid, key, matchId));
     }
 
-    // The legacy menteeId remains the ownership key for queries and writes.
-    // Additive UID fields are trusted metadata throughout the overlap.
-    // Admins can read all matches; mentees can read only their own.
     match /matches/{matchId} {
-      allow read: if isAdmin()
-                  || (sessionAllowed()
-                      && isMenteeSession()
-                      && resource.data.menteeId == request.auth.uid);
-
+      allow read: if isAdmin() || ownsCanonicalMentee(resource.data.menteeUid);
       allow update: if changesMatchDecision(matchId);
-
-      // Check current selection records, so a batch cannot clear an assignment
-      // and delete its match together. The existing clear-selection flow is separate.
       allow delete: if isAdmin()
-                    && resource.data.menteeId is string
-                    && resource.data.mentorKey is string
+                    && resource.data.menteeUid is string && resource.data.mentorKey is string
                     && resource.data.decision != 'selected'
-                    && exists(/databases/$(database)/documents/mentees/$(resource.data.menteeId))
-                    && get(/databases/$(database)/documents/mentees/$(resource.data.menteeId))
-                         .data.get('selectedMatchId', null) != matchId
-                    && get(/databases/$(database)/documents/mentees/$(resource.data.menteeId))
-                         .data.get('selectedMentorKey', null) != resource.data.mentorKey
+                    && canRemoveUnselectedMatch(resource.data.menteeUid, matchId, resource.data.mentorKey)
                     && !exists(/databases/$(database)/documents/mentorAssignments/$(resource.data.mentorKey));
       allow create: if false;
     }
 
-    function createsAssignment(mentorKey, uid) {
-      let profile = getAfter(/databases/$(database)/documents/mentees/$(uid));
-      return profile != null && profile.data.get('selectedMatchId', null) is string
-             && hasFinalSelection(uid, mentorKey, profile.data.selectedMatchId);
-    }
-
     function clearsAssignment(mentorKey, uid) {
-      let profile = get(/databases/$(database)/documents/mentees/$(uid));
-      return profile != null && profile.data.get('selectedMatchId', null) is string
-             && profile.data.get('selectedMentorKey', null) == mentorKey
-             && hasClearedFinalSelection(uid, mentorKey, profile.data.selectedMatchId);
+      let selection = currentSelection(uid);
+      return selection is map && selection.get('matchId', null) is string
+             && hasClearedFinalSelection(uid, mentorKey, selection.matchId);
     }
 
     function updatesAssignment(mentorKey) {
@@ -493,8 +585,9 @@ service cloud.firestore {
       allow create: if request.resource.data.keys().hasOnly(['menteeUid', 'assignedAt', 'matchId', 'mentorUid'])
                     && request.resource.data.menteeUid is string
                     && request.resource.data.assignedAt == request.time
-                    && (ownsMenteeRecord(request.resource.data.menteeUid) || isAdmin())
-                    && createsAssignment(mentorKey, request.resource.data.menteeUid);
+                    && request.resource.data.matchId is string
+                    && (ownsCanonicalMentee(request.resource.data.menteeUid) || isAdmin())
+                    && hasFinalSelection(request.resource.data.menteeUid, mentorKey, request.resource.data.matchId);
       allow delete: if isAdmin() && resource.data.menteeUid is string
                     && clearsAssignment(mentorKey, resource.data.menteeUid);
       allow update: if updatesAssignment(mentorKey);

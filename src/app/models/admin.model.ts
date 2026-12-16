@@ -50,7 +50,7 @@ export interface AdminMentorRow extends AdminMentor, InvitationSummary {
   activeMatchCountsByCohort: Map<string | null, number>;
   assignmentStatus: 'available' | 'assigned';
   assignedMenteeUid: string | null;
-  legacySelectionMenteeUids?: string[];
+  selectionMenteeUids?: string[];
   assignedMatchId?: string;
   connectedMenteeUid?: string;
   assignedMenteeName: string | null;

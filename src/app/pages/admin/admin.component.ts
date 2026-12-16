@@ -734,8 +734,8 @@ export class AdminComponent implements OnInit {
         mentor.firstInvitedAt = undefined;
         mentor.invitedAt = undefined;
         mentor.connectedMenteeUid = undefined;
-        const remainingLocks = (mentor.legacySelectionMenteeUids ?? []).filter(uid => uid !== menteeUid);
-        mentor.legacySelectionMenteeUids = isAssigned ? [...remainingLocks, menteeUid] : remainingLocks;
+        const remainingLocks = (mentor.selectionMenteeUids ?? []).filter(uid => uid !== menteeUid);
+        mentor.selectionMenteeUids = isAssigned ? [...remainingLocks, menteeUid] : remainingLocks;
         mentor.assignmentStatus = isAssigned || remainingLocks.length ? 'assigned' : 'available';
         mentor.assignedMenteeUid = isAssigned ? menteeUid : remainingLocks.length === 1 ? remainingLocks[0] : null;
         mentor.assignedMatchId = isAssigned ? matchId : undefined;

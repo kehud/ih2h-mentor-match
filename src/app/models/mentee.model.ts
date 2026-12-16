@@ -14,6 +14,15 @@ export interface Mentee {
   feedbackActionCount?: number;
 }
 
+export interface MenteeAccount {
+  email?: string;
+  status?: Mentee['status'];
+  createdAt?: unknown;
+  firstSelectionAt?: unknown;
+  feedbackActionCount?: number;
+  selection?: { matchId: string; mentorKey: string };
+}
+
 export interface RoleProfile {
   uid: string;
   displayName?: string;
@@ -34,4 +43,18 @@ export function mergeMenteeProfile(legacy: Mentee, canonical?: RoleProfile): Men
     lastName: profileText(canonical?.lastName) ?? legacy.lastName,
     cohort: profileText(canonical?.cohort) ?? legacy.cohort
   };
+}
+
+export function canonicalMentee(account: MenteeAccount, profile?: RoleProfile): Mentee {
+  return mergeMenteeProfile({
+    email: account.email ?? '',
+    firstName: '',
+    lastName: '',
+    status: account.status ?? 'active',
+    createdAt: account.createdAt,
+    firstSelectionAt: account.firstSelectionAt,
+    feedbackActionCount: account.feedbackActionCount,
+    selectedMatchId: account.selection?.matchId,
+    selectedMentorKey: account.selection?.mentorKey
+  }, profile);
 }

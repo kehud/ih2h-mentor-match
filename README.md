@@ -141,6 +141,12 @@ must be authorized for the Gmail mailbox. The branded message links to the
 existing password-setup route on the hosted app, which needs the mentor role
 and My Mentee route available before real invitations go out.
 
+New approvals and sends use `invitations`. Before enabling them, pause legacy
+approval, drain or reconcile legacy delivery, and stop all old worker processes
+and schedules. The canonical worker blocks on unresolved legacy work and cannot
+send a legacy job or a history copy. Retain original legacy receipts for resend
+checks and explicit reconciliation.
+
 ```sh
 # Read-only status and recipient check for the configured live project
 node scripts/mentor-invitations.mjs --live --invitation INVITATION_ID

@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import XLSX from 'xlsx';
-import { normalizeEmail } from './firebase-script-utils.mjs';
+import { digest, normalizeEmail } from './firebase-script-utils.mjs';
 
 const schemas = {
   Mentees: [
@@ -121,4 +122,9 @@ export function readMigrationWorkbook(bytes) {
     }
   }
   return { rows, dateSystem: date1904 ? 1904 : 1900, errors };
+}
+
+export function loadV2Workbook(file) {
+  const bytes = readFileSync(file);
+  return { ...readMigrationWorkbook(bytes), workbookHash: digest(bytes) };
 }

@@ -60,6 +60,17 @@ export async function migrate(db, auth, apply = false) {
       ]);
       const [oldUser, newUser, oldMentee, newMentee] = await tx.getAll(...refs);
       const matches = await tx.get(db.collection('matches').where('menteeId', '==', oldUid));
+      const [oldOwned, newOwned, oldProfile, newProfile] = await Promise.all([
+        tx.get(db.collection('matches').where('menteeUid', '==', oldUid)),
+        tx.get(db.collection('matches').where('menteeUid', '==', newUid)),
+        tx.get(db.doc(`menteeProfiles/${oldUid}`)),
+        tx.get(db.doc(`menteeProfiles/${newUid}`))
+      ]);
+      if (!oldOwned.empty || !newOwned.empty || oldProfile.exists || newProfile.exists
+          || oldUser.get('selection') !== undefined || newUser.get('selection') !== undefined
+          || matches.docs.some(match => match.get('menteeUid') !== undefined)) {
+        throw new Error('Legacy UID repair cannot move canonical mentee records.');
+      }
       const assignments = await tx.get(db.collection('mentorAssignments').where('menteeUid', '==', oldUid));
       for (const [source, destination] of [[oldUser, newUser], [oldMentee, newMentee]]) {
         if (!source.exists || normalize(source.get('email')) !== email) {

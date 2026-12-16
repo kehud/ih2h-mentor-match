@@ -11,7 +11,7 @@ import {
   privatePath, provisionAccount, reserveProvisioning, validateProvisioningReservation
 } from './firebase-script-utils.mjs';
 import { exportCredentials } from './import-matches.mjs';
-import { readMigrationWorkbook } from './migration-workbook-v2.mjs';
+import { loadV2Workbook } from './migration-workbook-v2.mjs';
 
 const blank = value => value == null || (typeof value === 'string' && !value.trim())
   || (Array.isArray(value) && !value.length);
@@ -20,7 +20,6 @@ const present = object => Object.fromEntries(Object.entries(object).filter(([, v
 const missing = (stored, values) => Object.fromEntries(Object.entries(present(values))
   .filter(([key]) => blank(stored?.[key])));
 const localized = (row, field) => present({ en: row[field + 'En'], he: row[field + 'He'] });
-const selectionFields = ['selectedMatchId', 'selectedMentorKey', 'selectedMentorRank', 'selectedAt'];
 
 function requireState(condition, message) {
   if (!condition) throw new Error(message);
@@ -73,17 +72,16 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
   const authUids = new Set(accounts.map(account => account.uid));
   const incomingByEmail = indexBy(workbook.rows.Matches, row => row.menteeEmail);
   return db.runTransaction(async tx => {
-    const [users, mentees, directory, bindings] = await Promise.all(
-      ['users', 'mentees', 'adminMentors', 'mentorBindings'].map(name => tx.get(db.collection(name)))
+    const [users, mentees, directory] = await Promise.all(
+      ['users', 'mentees', 'adminMentors'].map(name => tx.get(db.collection(name)))
     );
     const rolesByUid = new Map(users.docs.map(doc => [doc.id, doc]));
     const profilesByUid = new Map(mentees.docs.map(doc => [doc.id, doc]));
-    const bindingsByKey = new Map(bindings.docs.map(doc => [doc.id, doc]));
+    const ownersByKey = indexBy(users.docs.filter(doc => doc.get('role') === 'mentor'), doc => doc.get('mentorKey'));
+    const plannedKeys = new Set();
     const directoryByKey = new Map(directory.docs.map(doc => [doc.id, doc]));
     const rolesByEmail = indexBy(users.docs, doc => emailKey(doc.get('email')));
     const profilesByEmail = indexBy(mentees.docs, doc => emailKey(doc.get('email')));
-    const directoryByEmail = indexBy(directory.docs, doc => emailKey(doc.get('mentorEmail')));
-    const bindingsByUid = indexBy(bindings.docs, doc => doc.get('uid'));
     const people = new Map();
     for (const input of participants) {
       const { email, role, row } = input;
@@ -94,7 +92,6 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
       const uid = account?.uid ?? reservation?.uid ?? `preview-${digest(email)}`;
       const userDoc = rolesByUid.get(uid);
       const legacyProfile = profilesByUid.get(uid);
-      const directories = directoryByEmail.get(email) ?? [];
       requireState(identities.length <= 1 && !account?.disabled && account?.customClaims?.admin !== true
         && (!account?.customClaims?.role || account.customClaims.role === role)
         && (!account || role !== 'mentor' || mentorIdentityCompatible(account, email))
@@ -106,17 +103,15 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
       `${label}: role or legacy identity conflict.`);
       requireState(role === 'mentor' ? !legacyProfile : (!legacyProfile || (account
         && (blank(legacyProfile.get('email')) || emailKey(legacyProfile.get('email')) === email))), `${label}: legacy mentee identity conflict.`);
-      requireState(role === 'mentor' ? directories.length <= 1 : !directories.length,
-        `${label}: mentor directory email conflict.`);
-      const mentorKey = role === 'mentor' ? directories[0]?.id ?? mentorKeyForEmail(email, secret) : null;
-      const directoryDoc = mentorKey && directoryByKey.get(mentorKey);
-      const binding = mentorKey && bindingsByKey.get(mentorKey);
-      requireState((!directoryDoc || emailKey(directoryDoc.get('mentorEmail')) === email)
-        && (!binding || (account && binding.get('uid') === uid))
-        && (bindingsByUid.get(uid) ?? []).every(doc => role === 'mentor' && doc.id === mentorKey)
-        && (!userDoc?.get('mentorKey') || userDoc.get('mentorKey') === mentorKey),
-      `${label}: conflicting mentor directory key or UID binding.`);
-      people.set(email, { ...input, uid, account, userDoc, legacyProfile, directoryDoc, mentorKey, binding, label });
+      const mentorKey = role === 'mentor' ? userDoc?.get('mentorKey') ?? mentorKeyForEmail(email, secret) : null;
+      if (mentorKey !== null) {
+        requireState(typeof mentorKey === 'string' && mentorKey && !mentorKey.includes('/')
+          && !plannedKeys.has(mentorKey) && (ownersByKey.get(mentorKey) ?? []).every(doc => doc.id === uid),
+        `${label}: conflicting canonical mentor key.`);
+        plannedKeys.add(mentorKey);
+      }
+      people.set(email, { ...input, uid, account, userDoc, legacyProfile, mentorKey, label });
+
     }
 
     const writes = [];
@@ -141,11 +136,11 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
       protectedMentees: 0, newMatches: 0, removedMatches: 0, updatedMatches: 0, privateReasons: 0 };
 
     for (const { person, canonical, privateDoc } of matchSets) {
-      const { row, email, role, uid, account, legacyProfile, userDoc, mentorKey, directoryDoc, binding, label } = person;
+      const { row, email, role, uid, account, legacyProfile, userDoc, mentorKey, label } = person;
       const { row: rowNumber, menteeEmail, mentorEmail, menteeName, mentorName, cohort, ...intakeFields } = row;
       const name = legacyProfile
         ? [legacyProfile.get('firstName'), legacyProfile.get('lastName')].filter(Boolean).join(' ')
-        : directoryDoc?.get('mentorFullName');
+        : undefined;
       const [firstName, ...lastNames] = (name || canonical.get('displayName') || person.name || account?.displayName || '').trim().split(/\s+/);
       const storedCohorts = [legacyProfile?.get('cohort'), canonical.get('cohort')].filter(value => !blank(value));
       requireState(new Set([...storedCohorts, ...[cohort].filter(value => !blank(value))]).size <= 1,
@@ -155,8 +150,13 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
         && (!privateDoc.exists || (privateDoc.get('uid') === uid && privateDoc.get('role') === role)),
       `${label}: conflicting UID profile or private intake owner.`);
       const legacyNames = { firstName, lastName: lastNames.join(' ') };
+      const metadata = role === 'mentee' && !userDoc ? {
+        status: legacyProfile?.get('status') ?? 'active',
+        createdAt: legacyProfile?.get('createdAt')
+          ?? (commit ? Timestamp.fromDate(new Date(account.metadata.creationTime)) : undefined)
+      } : {};
       write(db.doc(`users/${uid}`), userDoc, userDoc
-        ? missing(userDoc.data(), { email, mentorKey }) : { email, role, ...present({ mentorKey }) });
+        ? missing(userDoc.data(), { email, mentorKey }) : { email, role, ...present({ mentorKey, ...metadata }) });
       write(canonical.ref, canonical.exists, canonical.exists
         ? missing(canonical.data(), { displayName: [firstName, ...lastNames].join(' '), cohort: effectiveCohort,
           ...(role === 'mentee' ? legacyNames : {}) })
@@ -168,38 +168,39 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
         || (value && Object.getPrototypeOf(value) === Object.prototype)),
       `${label}: private workbook field storage is malformed.`);
       const privateFields = missing(priorFields, intakeFields);
-      if (Object.keys(privateFields).length) {
+      // Attribute a coherent intake record to one workbook. Preserve existing
+      // provenance and never relabel fields from a conflicting source.
+      const provenance = privateV2?.workbookHash === undefined && privateV2?.row === undefined
+        && Object.keys(present(intakeFields)).length
+        && Object.entries(priorFields ?? {}).every(([field, value]) => isDeepStrictEqual(value, intakeFields[field]))
+        ? { workbookHash: workbook.workbookHash, row: rowNumber } : {};
+      const cohortProvenance = provenance.workbookHash && cohort && privateDoc.get('cohort') === undefined
+        ? { cohort } : {};
+      if (Object.keys(privateFields).length || provenance.workbookHash) {
         write(privateDoc.ref, privateDoc.exists, {
           ...(privateDoc.exists ? {} : { uid, role }),
-          v2: { fields: privateFields }
+          ...cohortProvenance,
+          v2: { ...(Object.keys(privateFields).length ? { fields: privateFields } : {}), ...provenance }
         });
       }
-      if (role === 'mentee') {
-        const profileFields = { ...legacyNames, cohort: effectiveCohort };
-        write(db.doc(`mentees/${uid}`), legacyProfile, legacyProfile
-          ? missing(legacyProfile.data(), { email, ...profileFields })
-          : { email, status: 'active', ...present(profileFields),
-            ...(commit ? { createdAt: Timestamp.fromDate(new Date(account.metadata.creationTime)) } : {}) });
-      } else {
-        write(db.doc(`mentorBindings/${mentorKey}`), binding, binding ? {} : { uid });
-        write(db.doc(`adminMentors/${mentorKey}`), directoryDoc, directoryDoc
-          ? missing(directoryDoc.data(), { mentorFullName: [firstName, ...lastNames].join(' ') })
-          : { mentorEmail: email, ...present({ mentorFullName: [firstName, ...lastNames].join(' ') }) });
+      if (role === 'mentor') {
+        const directoryDoc = directoryByKey.get(mentorKey);
+        if (!directoryDoc) write(db.doc(`adminMentors/${mentorKey}`), false, { mentorEmail: email });
+
       }
     }
 
     for (const { person, relationship, incoming } of matchSets) {
       if (person.role !== 'mentee' || !incoming.length) continue;
-      const { uid, legacyProfile, label } = person;
+      const { uid, userDoc, label } = person;
       const [legacyMatches, uidMatches, assignments] = relationship;
       const existing = [...new Map([...legacyMatches.docs, ...uidMatches.docs].map(doc => [doc.id, doc])).values()];
-      requireState(existing.every(doc => doc.get('menteeId') === uid
-        && (doc.get('menteeUid') === undefined || doc.get('menteeUid') === uid)), `${label}: conflicting match ownership.`);
+      requireState(existing.every(doc => (doc.get('menteeUid') ?? doc.get('menteeId')) === uid), `${label}: conflicting match ownership.`);
       const existingByKey = indexBy(existing, doc => doc.get('mentorKey'));
       requireState([...existingByKey.values()].every(docs => docs.length === 1)
         && existing.every(doc => typeof doc.get('mentorKey') === 'string' && doc.get('mentorKey')),
       `${label}: ambiguous existing match pair.`);
-      const protectedSet = !assignments.empty || selectionFields.some(field => legacyProfile?.get(field) !== undefined)
+      const protectedSet = !assignments.empty || userDoc?.get('selection') !== undefined
         || existing.some(doc => doc.get('decision') === 'selected');
       if (protectedSet) counts.protectedMentees++;
       const retainedKeys = new Set();
@@ -213,8 +214,8 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
           `Matches row ${row.row}: stored mentor UID conflicts with Auth.`);
         const ref = stored?.ref ?? db.doc(`matches/${digest(JSON.stringify([uid, mentorKey]))}`);
         if (!protectedSet) {
-          const mentorName = mentor.directoryDoc?.get('mentorFullName') || mentor.name || mentor.account?.displayName || '';
-          const data = { menteeId: uid, menteeUid: uid, mentorKey, mentorUid, rank: row.rank, matchScore: row.matchScore };
+          const mentorName = mentor.name || mentor.account?.displayName || '';
+          const data = { menteeUid: uid, mentorKey, mentorUid, rank: row.rank, matchScore: row.matchScore };
           for (const [key, field] of [['reasons', 'menteeReasons'], ['matchedAreas', 'matchedAreas']]) {
             const values = localized(row, field);
             const prior = stored?.get(key);
@@ -235,6 +236,12 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
             if (Object.keys(changed).length) counts.updatedMatches++;
           }
         }
+        if (!protectedSet || stored.get('menteeUid') === uid
+          && stored.get('mentorUid') === mentorUid) {
+          const edgeRef = db.doc(`mentorProfiles/${mentorUid}/recommendationAccess/${uid}`);
+          const edge = await tx.get(edgeRef);
+          if (edge.get('matchId') !== ref.id) write(edgeRef, edge.exists, { matchId: ref.id });
+        }
         const reasons = localized(row, 'mentorReasons');
         if (Object.keys(reasons).length) {
           const privateRef = db.doc(`privateIntake/${mentorUid}/matchReasons/${ref.id}`);
@@ -250,7 +257,7 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
         }
       }
       if (!protectedSet) {
-        for (const doc of existing.filter(doc => !retainedKeys.has(doc.get('mentorKey')))) {
+        for (const doc of existing.filter(doc => doc.get('menteeUid') === uid && !retainedKeys.has(doc.get('mentorKey')))) {
           writes.push({ ref: doc.ref, remove: true });
           counts.removedMatches++;
         }
@@ -270,7 +277,7 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
 }
 
 export async function runImportV2({ input, secret, auth, db, output, dryRun = false, newMatchOffset }) {
-  const workbook = readMigrationWorkbook(readFileSync(input));
+  const workbook = loadV2Workbook(input);
   const summary = { dryRun, rows: Object.fromEntries(Object.entries(workbook.rows).map(([sheet, rows]) => [sheet, rows.length])),
     errors: workbook.errors };
   if (summary.errors.length || (dryRun && !auth && !db)) return summary;

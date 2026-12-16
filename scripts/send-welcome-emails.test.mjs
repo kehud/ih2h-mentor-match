@@ -468,7 +468,7 @@ test('Firestore selectors deduplicate email lists and exclude contradictory CLI 
 test('Firestore preview uses exact cohort and verifies role, mentor exclusion, and profile identity', async t => {
   const config = workspace(t);
   const email = 'one@example.test';
-  const fields = { email, firstName: 'אור', lastName: 'כהן', cohort: 'Pilot A' };
+  const fields = { uid: 'uid', firstName: 'אור', lastName: 'כהן', cohort: 'Pilot A' };
   const snapshot = (data, id = 'uid') => ({ id, exists: true, get: key => data[key] });
   let role = 'mentee';
   let mentor = false;
@@ -481,9 +481,9 @@ test('Firestore preview uses exact cohort and verifies role, mentor exclusion, a
     collection: name => ({
       doc: () => ({ get: async () => snapshot(fields) }),
       where: (field, op, value) => {
-        if (name === 'adminMentors') {
-          assert.deepEqual([field, op, value], ['mentorEmail', '==', email]);
-          return { limit: () => ({ get: async () => ({ empty: !mentor }) }) };
+        if (name === 'users') {
+          assert.deepEqual([field, op, value], ['email', '==', email]);
+          return { get: async () => ({ docs: mentor ? [snapshot({ role: 'mentor' })] : [] }) };
         }
         assert.deepEqual([field, op, value], ['cohort', '==', 'Pilot A']);
         return { get: async () => ({ docs: [snapshot(fields)] }) };

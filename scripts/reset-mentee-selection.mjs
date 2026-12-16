@@ -31,17 +31,17 @@ initializeApp({
 const auth = getAuth();
 const db = getFirestore();
 const authUser = await auth.getUserByEmail(menteeEmail);
-const menteeRef = db.collection('mentees').doc(authUser.uid);
+const userRef = db.collection('users').doc(authUser.uid);
 
 await db.runTransaction(async transaction => {
-  const menteeSnapshot = await transaction.get(menteeRef);
+  const role = await transaction.get(userRef);
 
-  if (!menteeSnapshot.exists) {
+  if (role.get('role') !== 'mentee') {
     throw new Error(`Mentee profile not found for ${menteeEmail}.`);
   }
 
-  const selectedMentorKey = menteeSnapshot.get('selectedMentorKey');
-  const selectedMatchId = menteeSnapshot.get('selectedMatchId');
+  const selectedMentorKey = role.get('selection.mentorKey');
+  const selectedMatchId = role.get('selection.matchId');
 
   if (typeof selectedMentorKey !== 'string' || !selectedMentorKey) {
     throw new Error(`No final mentor selection found for ${menteeEmail}.`);
@@ -60,24 +60,20 @@ await db.runTransaction(async transaction => {
 
   if (
     !selectedMatchSnapshot.exists
-    || selectedMatchSnapshot.get('menteeId') !== authUser.uid
+    || selectedMatchSnapshot.get('menteeUid') !== authUser.uid
     || selectedMatchSnapshot.get('mentorKey') !== selectedMentorKey
     || selectedMatchSnapshot.get('decision') !== 'selected'
   ) {
     throw new Error(`Selected match is invalid for ${menteeEmail}.`);
   }
 
-  if (!assignmentSnapshot.exists || assignmentSnapshot.get('menteeUid') !== authUser.uid) {
+  if (!assignmentSnapshot.exists || assignmentSnapshot.get('menteeUid') !== authUser.uid
+    || (assignmentSnapshot.get('matchId') ?? selectedMatchId) !== selectedMatchId) {
     throw new Error(`Mentor assignment is invalid for ${menteeEmail}.`);
   }
 
+  transaction.update(userRef, { selection: FieldValue.delete() });
   transaction.delete(assignmentRef);
-  transaction.update(menteeRef, {
-    selectedMatchId: FieldValue.delete(),
-    selectedMentorKey: FieldValue.delete(),
-    selectedMentorRank: FieldValue.delete(),
-    selectedAt: FieldValue.delete()
-  });
   transaction.update(selectedMatchRef, { decision: 'pending' });
 });
 

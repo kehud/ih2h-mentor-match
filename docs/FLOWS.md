@@ -23,7 +23,7 @@ See [System design](SYSTEM_DESIGN.md), [Database schema](DATABASE_SCHEMA.md), an
 
 Verify and deploy the revised rules before releasing the app. Check legacy and additive selection transactions, both assignment-scoped portal reads, admin actions, and the approved invitation flow. Reconcile missing or contradictory legacy selection pointers before removing the compatibility checks. The app keeps them to protect concurrent selection and to support old consumers.
 
-My Mentee reads only the approved mentee projection. My Mentor uses the existing recommendation and adds approved bilingual copy or contact from the optional mentor projection for the current assignment. The migration and importer do not publish this projection. Use the trusted publication command below after confirming assignment-specific disclosure and contact consent.
+Both portals can read canonical profiles and recipient-specific assignment disclosures, with legacy profile fallback. The mentor-facing shared-interest tags still use the legacy approved projection for the current assignment. My Mentor also retains its selected-match fallback. Workbook import alone does not publish profile enrichment.
 
 ### Publish an approved assignment profile
 
@@ -37,6 +37,38 @@ node scripts/publish-assignment-profile.mjs --live --mentor-key "$MENTOR_KEY" --
 ```
 
 Use `--subject mentee` for the profile shown in My Mentee. Pass the complete set of consented optional fields for that view. Omitted fields are withdrawn when the new projection replaces the old one. With no fields, the view contains only the approved name. The confirmation is tied to the assignment instance, reviewed values, operator and previous projection version. Publication sends no mail and does not modify the assignment or role records.
+
+### Enrich a canonical profile by UID
+
+The trusted publisher uses the standing V2 disclosure policy. Mentor profile content is available to recommended mentees and the assigned mentee. Mentee profile content is available to the assigned mentor. Workbook contact is available only through the exact assignment recipient's disclosure. Directional reasons and other pair-specific content keep their existing approval checks.
+
+```sh
+node scripts/publish-assignment-profile.mjs --live --bulk --operator "$OPERATOR_UID" --workbook "$HOME/Downloads/cohort_t_matches_v2.xlsx"
+```
+
+This previews all workbook profiles without writing. Review additions, unchanged fields, and holds in a private terminal. Append `--confirm "$APPROVAL_HASH"` to the same command for a separately authorized apply. The confirmation binds the target, operator, workbook hash, UID, role, audience, verified intake and profile versions, and exact additions. A hold blocks the whole batch. Existing names remain intact, including when the workbook name differs. Use `--uid --subject --fields` in place of `--bulk` for a narrower canonical preview.
+
+To preview verified workbook contact for one existing assignment, use the same publisher with `--mentor-key "$MENTOR_KEY" --subject mentee --fields email,phone --workbook "$WORKBOOK"` and the target and operator options. The confirmation covers the exact recipient and assignment instance. The workbook mode writes only the recipient disclosure. It preserves existing approved directional reasons and holds conflicting contact. General enrichment never writes contact or pair content.
+
+## Approved cutover plan
+
+The profile and invitation cutover was reported deployed on 9 December 2026. Steps 1, 2 and 4 describe the prior rollout. Step 3 continues with canonical mentee ownership. Use the [cutover backfill commands](MIGRATION_PLAN.md#final-cutover-backfill) for dry-run, apply, reconciliation and rollback. See the [exact schema and retirement contract](DATABASE_SCHEMA.md#target-schema-and-access-contract).
+
+| Order | Change and dependency |
+| --- | --- |
+| 1 | Capture a fresh recovery baseline. Reconcile UID, mentor key, match ID, assignment timestamp, first events, existing profile consent and invitation ancestry. Archive any distinct evidence that cannot be reconstructed before dropping a field. Keep Auth accounts and credentials in place. |
+| 2 | Backfill `users/{uid}.selection` only where the role, legacy pointers, selected match and current assignment agree. Preserve existing selection timestamps and first events. Review canonical data for the approved audience, backfill recommendation lookup records by existing match ID, and backfill assignment-scoped recipient disclosures without widening consent. Preserve direction-specific reasons only when the current match and approval reconcile. Audit recommendation snapshots for contact details. Reconcile the existing invitation history by ID and preserve original receipts. Keep both formats available for rollback. Deploy the dual-write client and compatible rules together. Once the new rules are active, a client writing only the legacy lock cannot create a selection for an existing mentee user document or clear a selection that has a canonical lock. Ask operators and active users to refresh before resuming selection writes. The previous trusted reset CLI cleared both locks during that rollout. |
+| 3 | Switch the portal loaders, admin, recommendation queries, rules and selection transactions to canonical profiles and `matches.menteeUid`. Verify profile lock, match and assignment updates commit atomically. The V2 importer and welcome/reset tools follow canonical mentee ownership. Directory and reverse binding migration is a separate step. Historical recovery tools retain their source format. |
+| 4 | Roll out both portals’ exact canonical and disclosure reads with legacy fallback. The local publisher keeps legacy assignment publication available and supports verified UID-based enrichment with consent for the canonical audience. Canonical publication excludes contact and pair-specific reasons. Verify that direct reads expose only shareable profiles and that unrelated accounts cannot retrieve disclosures. Switch invitation approval, the worker, resend and reconciliation together to `invitations`. Drain and disable the old delivery writer before enabling the new one. Follow the invitation cutover gate below. Verify projection revocation, recommendation visibility, denial of private data, and delivery idempotency. |
+| 5 | Observe the agreed rollback window. Confirm that deployed rules, clients, operators and external consumers have stopped using the retired paths. Review a field/path retirement manifest and obtain separate approval before any cleanup. Keep recoverable archives. |
+
+Before retirement, rollback restores compatible readers, writers and rules against the retained records after reconciling writes made during cutover. Keep new selections and delivery receipts. Never replay delivery or restore older data over subsequent activity.
+
+### Invitation cutover gate
+
+1. Pause legacy approvals. Resolve legacy approved, preparing, sending, uncertain, and still-current retryable failed jobs before switching. Reconcile ambiguous delivery using provider evidence. Keep original receipts and their history copies. Stopping a process alone does not resolve a send already handed to Gmail.
+2. Stop legacy workers and schedules on every operator host and retire their dispatch access before enabling the canonical worker. The old worker uses the Admin SDK, so Firestore Rules alone cannot fence an older copy. Switch rules, the localhost approval app, and the worker together. The new rules deny legacy approval, and the new worker only claims canonical jobs. It blocks unresolved legacy work before claiming and at the dispatch checkpoint. A legacy record with the same ID also blocks canonical dispatch.
+3. Use the existing inspect and reconcile commands for canonical jobs and unresolved legacy receipts. Reconciliation sends no mail. Resends create a fresh canonical job and use the original legacy receipt or prior canonical sent job to verify assignment and recipient. Keep the legacy receipt path until an approved replacement can verify the same evidence.
 
 ## Additive migration plan
 
@@ -113,3 +145,13 @@ encrypted copy separately.
 - Keep the already exported two-mentee workbook as a targeted match reference. It preserves selected decisions and includes a summary sheet, so it is a verification artifact. The recovery snapshot must also cover original document IDs, profiles, assignment timestamps, and invitation history.
 - Before pilot writes, identify any jobs in flight and agree on a brief coordination window with enrollment, import, reset, and delivery operators. Use preconditions for expected field values and assignment versions. Abort on live drift, lost references, protected selection changes, score/rank mismatches, or any broadened access.
 - Roll back by restoring prior readers, rules and writer behavior, then reversing only the migration's journaled writes after rechecking their versions. Keep post-snapshot selections and delivery events. Never replay a send or restore the entire database over newer activity. Validate recovery against a separate non-production copy before authorizing a live cutover.
+
+
+### Canonical mentee ownership and feedback
+
+Mentee and admin clients select using the same three records: the UID-owned match, `users/{menteeUid}.selection`, and the assignment keyed by mentor key. Admin clear updates those same records together and preserves first-selection history. Mentee feedback changes the owned match decision and private user counter in one transaction. Follow the [paused rollout and reconciliation procedure](MIGRATION_PLAN.md#canonical-mentee-ownership-release) before enabling the new client and rules.
+
+
+### Transitional mentor directory rollout
+
+Pause approval and the invitation worker. With a fresh recovery backup, run `node scripts/audit-mentor-invitation-cutover.mjs --live`. The read-only audit lists assignments whose canonical UID, mentor key, Auth account, match or selection needs review. Resolve every hold before rollout. Provision missing mentors through trusted V2 import and verify the existing match and assignment IDs and timestamps. Review any inconsistent references in place under separate authorization. Keep queued work and original receipts for reconciliation. Switch the approval rules, admin client and worker together, and resume dispatch only after a fresh audit returns zero holds. Retain the display directory and legacy migration and recovery inputs through the rollback window.

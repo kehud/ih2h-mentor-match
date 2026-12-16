@@ -6,7 +6,7 @@ import { mentorInvitation } from './email/mentor-invitation.mjs';
 import { deliverInvitation, isRetryable } from './mentor-invitations.mjs';
 
 const id = 'invitation0000000001';
-const jobPath = `mentorInvitations/${id}`;
+const jobPath = `invitations/${id}`;
 const assignmentPath = 'mentorAssignments/mentor-key';
 const assignedAt = Timestamp.fromMillis(1000);
 const recipient = 'mentor@example.test';
@@ -15,12 +15,14 @@ const setupLink = `${appUrl}password-setup#mode=resetPassword&oobCode=test&apiKe
 
 function fixture(sendStatus = 'successful') {
   const records = new Map([
-    [jobPath, { mentorKey: 'mentor-key', menteeUid: 'mentee', assignedAt, approvedBy: 'operator',
+    [jobPath, { mentorKey: 'mentor-key', menteeUid: 'mentee', assignedAt, approvedBy: 'operator', kind: 'mentor', dispatchable: true,
       recipient, state: 'approved' }],
-    [assignmentPath, { menteeUid: 'mentee', assignedAt, invitationId: id }],
-    ['mentees/mentee', { selectedMentorKey: 'mentor-key' }],
+    [assignmentPath, { menteeUid: 'mentee', mentorUid: 'mentor-uid', matchId: 'selected-match', assignedAt, invitationId: id }],
+    ['users/mentee', { role: 'mentee', selection: { mentorKey: 'mentor-key', matchId: 'selected-match' } }],
     ['mentorSharedProfiles/mentor-key', { menteeUid: 'mentee', assignedAt, displayName: 'Private Name' }],
-    ['adminMentors/mentor-key', { mentorEmail: recipient }],
+    ['users/mentor-uid', { role: 'mentor', mentorKey: 'mentor-key', email: recipient }],
+    ['mentorProfiles/mentor-uid', { uid: 'mentor-uid', displayName: 'Approved Mentor' }],
+    ['matches/selected-match', { menteeUid: 'mentee', mentorUid: 'mentor-uid', mentorKey: 'mentor-key', decision: 'selected' }],
     ['users/operator', { role: 'admin', canApproveInvitations: true }]
   ]);
   const accounts = new Map();
@@ -28,14 +30,22 @@ function fixture(sendStatus = 'successful') {
   const userNotFound = Object.assign(new Error(), { code: 'auth/user-not-found' });
   const passwordAccount = (uid, email) => ({ uid, email, providerData: [{ providerId: 'password' }] });
   const snapshot = key => ({
-    data: () => records.get(key), get: field => records.get(key)?.[field], exists: records.has(key)
+    data: () => records.get(key), get: field => field.split('.').reduce((value, part) => value?.[part], records.get(key)), exists: records.has(key)
   });
+  accounts.set('mentor-uid', passwordAccount('mentor-uid', recipient));
   const db = {
-    collection: name => ({ doc: id => ({ id, path: `${name}/${id}` }) }),
+    doc: path => ({ path }),
+    collection: name => ({
+      doc: id => ({ id, path: `${name}/${id}` }),
+      where: (field, operator, values) => ({ name, field, operator, values })
+    }),
     async runTransaction(work) {
       const writes = [];
       const result = await work({
-        get: async ref => snapshot(ref.path),
+        get: async ref => ref.path ? snapshot(ref.path) : {
+          docs: [...records.keys()].filter(key => key.startsWith(ref.name + '/')
+            && ref.values.includes(snapshot(key).get(ref.field))).map(key => ({ ...snapshot(key), id: key.split('/')[1] }))
+        },
         getAll: async (...refs) => refs.map(ref => snapshot(ref.path)),
         create: (ref, data) => writes.push(() => records.set(ref.path, data)),
         update: (ref, data) => writes.push(() => records.set(ref.path, { ...records.get(ref.path), ...data }))
@@ -94,9 +104,9 @@ test('an explicit resend generates a fresh link for the existing bound account',
   const first = Timestamp.fromMillis(3000);
   const previous = state.records.get(jobPath);
   const resendId = 'invitation0000000002';
-  state.records.set(`mentorInvitations/${resendId}`, {
+  state.records.set(`invitations/${resendId}`, {
     mentorKey: previous.mentorKey, menteeUid: previous.menteeUid, assignedAt: previous.assignedAt,
-    recipient, approvedBy: 'operator', state: 'approved', resendOf: id
+    recipient, approvedBy: 'operator', state: 'approved', kind: 'mentor', dispatchable: true, resendOf: id
   });
   state.records.set(assignmentPath, {
     ...state.records.get(assignmentPath), invitationId: resendId, invitationState: 'approved',
@@ -123,7 +133,6 @@ test('a resend is blocked if the mentor connects before or during preparation', 
     const account = state.passwordAccount('mentor-uid', recipient);
     state.accounts.set(account.uid, account);
     state.records.set('users/mentor-uid', { role: 'mentor', mentorKey: 'mentor-key', email: recipient });
-    state.records.set('mentorBindings/mentor-key', { uid: account.uid });
     const connect = () => {
       state.records.set(assignmentPath, {
         ...state.records.get(assignmentPath), portalMenteeUid: 'mentee', portalAssignmentAt: assignedAt
@@ -159,19 +168,28 @@ test('delivery requires the approving user to remain an admin with Boolean permi
     state.records.set('users/operator', user);
     await assert.rejects(deliverInvitation(state.options), /operator is no longer authorized/);
     assert.equal(state.records.get(jobPath).state, 'approved');
-    assert.equal(state.accounts.size, 0);
+    assert.equal(state.accounts.size, 1);
     assert.equal(state.deliveries.length, 0);
   }
 });
 
 test('conflicting accounts and reassignments do not dispatch', async () => {
   const state = fixture();
+  state.accounts.set('mentor-uid', state.passwordAccount('mentor-uid', 'changed@example.test'));
   state.accounts.set('existing', state.passwordAccount('existing', recipient));
   state.records.set('users/existing', { role: 'mentee', email: recipient });
-  await assert.rejects(deliverInvitation(state.options), /Conflicting account/);
+  await assert.rejects(deliverInvitation(state.options), /Incompatible or missing provisioned mentor Auth account/);
   assert.equal(state.records.get('users/existing').role, 'mentee');
   state.records.set(assignmentPath, { ...state.records.get(assignmentPath), assignedAt: Timestamp.fromMillis(2000) });
   await assert.rejects(deliverInvitation(state.options), /Assignment or selection changed/);
+  assert.equal(state.deliveries.length, 0);
+});
+
+test('dispatch does not provision an unverified mentor identity', async () => {
+  const state = fixture();
+  state.accounts.delete('mentor-uid');
+  await assert.rejects(deliverInvitation(state.options), { code: 'auth/user-not-found' });
+  assert.equal(state.accounts.size, 0);
   assert.equal(state.deliveries.length, 0);
 });
 
@@ -180,7 +198,7 @@ test('a job that is no longer the assignment’s current invitation does not dis
   state.records.set(assignmentPath, { ...state.records.get(assignmentPath), invitationId: 'invitation0000000002' });
   await assert.rejects(deliverInvitation(state.options), /Assignment or selection changed/);
   assert.equal(state.records.get(jobPath).state, 'approved');
-  assert.equal(state.accounts.size, 0);
+  assert.equal(state.accounts.size, 1);
   assert.equal(state.deliveries.length, 0);
 });
 
@@ -230,14 +248,13 @@ test('delivery accepts expanded approved fields but does not include them in the
 
 test('delivery reuses a linked password identity and records the actual UID for migrated profiles', async () => {
   const state = fixture();
-  const uid = 'existing-mentor';
+  const uid = 'mentor-uid';
   const account = { ...state.passwordAccount(uid, recipient),
     providerData: [{ providerId: 'password' }, { providerId: 'google.com' }] };
   state.accounts.set(uid, account);
   state.records.set(`users/${uid}`, { role: 'mentor', mentorKey: 'mentor-key', email: recipient });
-  state.records.set('mentorBindings/mentor-key', { uid });
   state.records.set(assignmentPath, { ...state.records.get(assignmentPath), mentorUid: uid, matchId: 'selected-match' });
-  state.records.set('mentees/mentee', { selectedMentorKey: 'mentor-key', selectedMatchId: 'selected-match' });
+  state.records.set('users/mentee', { role: 'mentee', selection: { mentorKey: 'mentor-key', matchId: 'selected-match' } });
   const profile = 'mentorSharedProfiles/mentor-key';
   state.records.set(profile, { ...state.records.get(profile), mentorUid: 'wrong-uid', goalsHe: 'מטרה' });
   await assert.rejects(deliverInvitation(state.options), /missing or stale/);

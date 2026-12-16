@@ -27,14 +27,15 @@ describe('My Mentee profile layout', () => {
       fixture.detectChanges();
       const overlay = page.querySelector('.auth-transition-overlay')!;
       expect(overlay.getAttribute('aria-hidden')).toBe('false');
-      expect(overlay.textContent).toContain('Loading mentee details');
+      expect(overlay.textContent).toContain('Loading your mentee profile...');
       expect(overlay.querySelector('.loading-spinner')).not.toBeNull();
 
       fixture.componentInstance.state.set('ready');
       fixture.componentInstance.profile.set({ displayName: 'Jordan Demo' });
       fixture.detectChanges();
 
-      tick(2999);
+      // A fast profile load stays covered for the shared 2.5-second minimum.
+      tick(2499);
       fixture.detectChanges();
       expect(overlay.getAttribute('aria-hidden')).toBe('false');
       tick(1);
@@ -56,16 +57,20 @@ describe('My Mentee profile layout', () => {
       const details = page.querySelector<HTMLDetailsElement>('.my-mentor-profile');
       expect(details?.open).toBeFalse();
       expect(details?.textContent).toContain('Practice interviewing');
-      expect(page.querySelector('.portal-language')).toBeNull();
+      expect(page.querySelector('.my-mentor-card')?.textContent).not.toContain('Languages');
+      expect(page.querySelector('.my-mentor-card')?.textContent).not.toContain('Cohort');
       expect(page.querySelector('.shared-contact')).toBeNull();
       expect(details?.textContent).not.toContain('Interests');
       fixture.componentInstance.profile.set({
-        displayName: 'Jordan Demo', professionalBackgroundEn: 'English background',
+        displayName: 'Jordan Demo', cohort: 'Pilot cohort', languages: ['עברית', 'English'],
+        professionalBackgroundEn: 'English background',
         professionalBackgroundHe: 'רקע משותף', phone: '00 972 (50) 123-4567', email: 'approved@example.test'
       });
       language.setLanguage('he');
       fixture.detectChanges();
       expect(page.textContent).toContain('רקע משותף');
+      expect(page.querySelector('.my-mentor-card')?.textContent).toContain('Pilot cohort');
+      expect(page.querySelector('.my-mentor-card')?.textContent).toContain('עברית, English');
       expect(page.textContent).not.toContain('English background');
       const contacts = [...page.querySelectorAll('.shared-contact a')];
       expect(contacts.map(link => link.getAttribute('href')))

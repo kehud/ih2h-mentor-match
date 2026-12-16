@@ -4,15 +4,24 @@ import {
   Firestore, Timestamp, collection, doc, docData, getDocFromServer, onSnapshot, query, where
 } from '@angular/fire/firestore';
 import { Observable, catchError, combineLatest, distinctUntilChanged, from, map, of, shareReplay, startWith, switchMap } from 'rxjs';
-import { mergeMenteeProfile, type Mentee, type RoleProfile } from '../models/mentee.model';
-import { approvedMentorProfile, type SharedProfileFields } from '../models/shared-mentee-profile.model';
+import { canonicalMentee, type Mentee, type MenteeAccount, type RoleProfile } from '../models/mentee.model';
+import { type SharedProfileFields } from '../models/shared-mentee-profile.model';
 import type { MentorAssignment } from '../models/admin.model';
+import { watchCounterpartProfile } from './counterpart-profile';
 import { getRelationshipStatus, type RelationshipStatus } from '../models/relationship-status.model';
 
-export interface MenteeSession {
+type AssignmentState = 'unknown' | 'unselected' | 'assigned';
+
+interface AssignmentResult {
+  assignment: MentorAssignment | null;
+  assignmentState: AssignmentState;
+}
+
+const unknownAssignment: AssignmentResult = { assignment: null, assignmentState: 'unknown' };
+
+export interface MenteeSession extends AssignmentResult {
   signedIn: boolean;
   mentee: Mentee | null;
-  assignment: MentorAssignment | null;
   sharedMentor: SharedProfileFields | null;
   relationshipStatus: RelationshipStatus;
 }
@@ -24,9 +33,9 @@ export class MenteeService {
 
   getMenteeSession(): Observable<MenteeSession> {
     return authState(this.auth).pipe(switchMap(user => {
-      if (!user) return of({ signedIn: false, mentee: null, assignment: null, sharedMentor: null, relationshipStatus: 'selected' as const });
+      if (!user) return of({ signedIn: false, mentee: null, ...unknownAssignment, sharedMentor: null, relationshipStatus: 'selected' as const });
 
-      const profile$ = (docData(doc(this.firestore, 'mentees', user.uid)) as Observable<Mentee | undefined>).pipe(
+      const account$ = (docData(doc(this.firestore, 'users', user.uid)) as Observable<MenteeAccount | undefined>).pipe(
         catchError(() => of(undefined)),
         shareReplay({ bufferSize: 1, refCount: true })
       );
@@ -36,41 +45,50 @@ export class MenteeService {
         startWith(undefined)
       );
       const ownedAssignments = query(collection(this.firestore, 'mentorAssignments'), where('menteeUid', '==', user.uid));
-      const assignment$ = new Observable<MentorAssignment | null>(subscriber =>
-        onSnapshot(ownedAssignments, snapshot => {
+      const assignment$ = new Observable<AssignmentResult>(subscriber =>
+        onSnapshot(ownedAssignments, { includeMetadataChanges: true }, snapshot => {
           const record = snapshot.docs[0];
           const assignment = snapshot.size === 1 ? { ...record.data(), id: record.id } as MentorAssignment : null;
-          subscriber.next(assignment);
+          const { fromCache, hasPendingWrites } = snapshot.metadata;
+          const verified = !fromCache && !hasPendingWrites && snapshot.size <= 1;
+          subscriber.next({
+            assignment,
+            assignmentState: verified ? (assignment ? 'assigned' : 'unselected') : 'unknown'
+          });
         }, error => subscriber.error(error))
       ).pipe(
         // A legacy rules release permits only the exact document lookup.
-        catchError(() => profile$.pipe(
-          map(mentee => mentee?.selectedMentorKey),
+        catchError(() => account$.pipe(
+          map(account => account?.selection?.mentorKey),
           distinctUntilChanged(),
           switchMap(key => key
-            ? docData(doc(this.firestore, 'mentorAssignments', key)).pipe(
-              map(data => data?.['menteeUid'] === user.uid ? { ...data, id: key } as MentorAssignment : null),
-              catchError(() => of(null)))
-            : of(null))
+            ? new Observable<AssignmentResult>(subscriber => onSnapshot(
+              doc(this.firestore, 'mentorAssignments', key), { includeMetadataChanges: true }, snapshot => {
+                const data = snapshot.data();
+                const assignment = data?.['menteeUid'] === user.uid ? { ...data, id: key } as MentorAssignment : null;
+                const { fromCache, hasPendingWrites } = snapshot.metadata;
+                subscriber.next({
+                  assignment,
+                  assignmentState: assignment && !fromCache && !hasPendingWrites ? 'assigned' : 'unknown'
+                });
+              }, () => subscriber.next(unknownAssignment)))
+            : of(unknownAssignment))
         )),
         shareReplay({ bufferSize: 1, refCount: true })
       );
       const approved$ = assignment$.pipe(
-        map(assignment => assignment?.mentorUid ? assignment.id : null),
-        distinctUntilChanged(),
-        switchMap(mentorKey => mentorKey
-          ? new Observable<{ mentorKey: string; data: unknown } | null>(subscriber => {
-            subscriber.next(null);
-            return onSnapshot(doc(this.firestore, 'menteeSharedMentorProfiles', mentorKey),
-              { includeMetadataChanges: true },
-              snapshot => subscriber.next(snapshot.metadata.fromCache ? null : { mentorKey, data: snapshot.data() }),
-              () => subscriber.next(null));
-          })
+        map(({ assignment }) => assignment),
+        distinctUntilChanged((a, b) => a?.id === b?.id && a?.mentorUid === b?.mentorUid && a?.matchId === b?.matchId
+          && (a?.assignedAt instanceof Timestamp && b?.assignedAt instanceof Timestamp
+            ? a.assignedAt.isEqual(b.assignedAt) : a?.assignedAt === b?.assignedAt)),
+        switchMap(assignment => assignment?.mentorUid
+          ? watchCounterpartProfile(this.firestore, 'mentor', assignment.id, assignment).pipe(
+            map(profile => ({ assignment, profile })), startWith(null))
           : of(null))
       );
 
-      return combineLatest([profile$, canonical$, assignment$, approved$]).pipe(
-        map(([legacy, canonical, assignment, approved]): MenteeSession => {
+      return combineLatest([account$, canonical$, assignment$, approved$]).pipe(
+        map(([account, canonical, { assignment, assignmentState }, approved]): MenteeSession => {
           const connected = assignment?.assignedAt instanceof Timestamp
             && assignment.portalAssignmentAt instanceof Timestamp
             && assignment.portalAssignmentAt.isEqual(assignment.assignedAt)
@@ -78,12 +96,13 @@ export class MenteeService {
             && assignment.firstPortalAccessAt instanceof Timestamp;
           return {
             signedIn: true,
-            mentee: legacy ? mergeMenteeProfile({ ...legacy, email: user.email ?? legacy.email }, canonical)
-              : canonical ? mergeMenteeProfile({ email: user.email ?? '', firstName: '', lastName: '', status: 'active' }, canonical)
-                : null,
+            mentee: account ? canonicalMentee({ ...account, email: user.email ?? account.email }, canonical) : null,
             assignment,
-            sharedMentor: assignment && approved?.mentorKey === assignment.id
-              ? approvedMentorProfile(assignment, approved.data) : null,
+            assignmentState,
+            sharedMentor: assignment && approved?.assignment.id === assignment.id
+              && approved.assignment.mentorUid === assignment.mentorUid && approved.assignment.matchId === assignment.matchId
+              && assignment.assignedAt instanceof Timestamp && approved.assignment.assignedAt instanceof Timestamp
+              && approved.assignment.assignedAt.isEqual(assignment.assignedAt) ? approved.profile : null,
             relationshipStatus: getRelationshipStatus(assignment ?? undefined, connected)
           };
         })

@@ -5,9 +5,10 @@ import {
 } from '@angular/fire/firestore';
 import { Router } from '@angular/router';
 import { AuthService } from '../../services/auth.service';
+import { watchCounterpartProfile } from '../../services/counterpart-profile';
 import { LanguageService } from '../../services/language.service';
 
-import { SHARED_PROFILE_SECTIONS, SharedProfileFields, connectionTags, normalizeSharedEmail, normalizeSharedPhone, sharedProfileFields, sharedSection } from '../../models/shared-mentee-profile.model';
+import { SHARED_PROFILE_SECTIONS, SharedProfileFields, connectionTags, normalizeSharedEmail, normalizeSharedPhone, sharedSection } from '../../models/shared-mentee-profile.model';
 
 import { PortalContactComponent } from '../../components/mentor-portal/portal-contact';
 import { PortalLoadingOverlayComponent } from '../../components/mentor-portal/portal-loading-overlay';
@@ -19,6 +20,7 @@ interface AssignmentIdentity {
   menteeUid: string;
   assignedAt: Timestamp;
   mentorUid: string;
+  matchId?: string;
 }
 
 function matchesAssignment(data: Record<string, unknown> | undefined, assignment: AssignmentIdentity): boolean {
@@ -58,7 +60,7 @@ export class MyMenteeComponent implements OnInit {
   }
 
   hasProfileDetails(profile: SharedProfileFields): boolean {
-    return !!(profile.summaryEn || profile.summaryHe || this.section(profile, 'personalBackground')
+    return !!(profile.cohort || profile.languages?.length || profile.summaryEn || profile.summaryHe || this.section(profile, 'personalBackground')
       || this.section(profile, 'professionalBackground') || this.section(profile, 'sharedInterests') || this.hasExtraDetails(profile));
   }
 
@@ -131,13 +133,15 @@ export class MyMenteeComponent implements OnInit {
             this.resetProfile('loading');
             return;
           }
-          if (this.assignment && matchesAssignment(data, this.assignment)) return;
+          if (this.assignment && matchesAssignment(data, this.assignment)
+            && data?.['matchId'] === this.assignment.matchId) return;
 
           this.resetProfile('empty');
           if (typeof data?.['menteeUid'] !== 'string' || !(data['assignedAt'] instanceof Timestamp)
             || (data['mentorUid'] !== undefined && data['mentorUid'] !== uid)) return;
 
-          const assignment = { menteeUid: data['menteeUid'], assignedAt: data['assignedAt'], mentorUid: uid };
+          const assignment = { menteeUid: data['menteeUid'], assignedAt: data['assignedAt'], mentorUid: uid,
+            matchId: typeof data['matchId'] === 'string' ? data['matchId'] : undefined };
           this.assignment = assignment;
           this.watchSharedProfile(uid, mentorKey, assignment);
         }),
@@ -151,20 +155,10 @@ export class MyMenteeComponent implements OnInit {
   private watchSharedProfile(uid: string, mentorKey: string, assignment: AssignmentIdentity): void {
     const version = this.profileVersion;
     this.state.set('loading');
-    this.stopProfile = onSnapshot(
-      doc(this.firestore, 'mentorSharedProfiles', mentorKey),
-      { includeMetadataChanges: true },
-      snapshot => this.zone.run(() => {
+    const subscription = watchCounterpartProfile(this.firestore, 'mentee', mentorKey, assignment).subscribe(fields =>
+      this.zone.run(() => {
         if (version !== this.profileVersion) return;
-        const data = snapshot.data();
-        if (snapshot.metadata.fromCache || !data || !matchesAssignment(data, assignment) || typeof data['displayName'] !== 'string') {
-          this.profile.set(null);
-          this.state.set(snapshot.metadata.fromCache ? 'loading' : 'empty');
-          return;
-        }
-
-        const fields = sharedProfileFields(data);
-        if (!fields.displayName) {
+        if (!fields?.displayName) {
           this.profile.set(null);
           this.state.set('empty');
           return;
@@ -179,13 +173,8 @@ export class MyMenteeComponent implements OnInit {
             if (version === this.profileVersion) this.accessError.set(true);
           });
         }
-      }),
-      () => this.zone.run(() => {
-        if (version !== this.profileVersion) return;
-        this.profile.set(null);
-        this.state.set('empty');
-      })
-    );
+      }));
+    this.stopProfile = () => subscription.unsubscribe();
   }
 
   private async recordAccess(uid: string, mentorKey: string, assignment: AssignmentIdentity): Promise<void> {

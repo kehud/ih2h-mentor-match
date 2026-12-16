@@ -1,8 +1,29 @@
 # MentorMatch changelog
 
+## Canonical mentee ownership (local)
+
+- Application and rules use `matches.menteeUid` and `users.selection` for ownership and atomic selection, with private user metadata and feedback.
+- Added guarded metadata backfill and updated regression fixtures. Release and legacy retirement are pending.
+- Updated [admin availability coverage](scripts/test-admin-service.mjs) for a canonical lock without an assignment, and [portal access coverage](scripts/test-mentor-portal.rules.mjs) for a stale legacy projection with and without canonical profile access.
+
+
 ## Unreleased
 
-- Both portals use the sticky shared header and a single branded loading overlay with a spinner. Selected-profile headings remain accessible and no longer occupy a visible title row.
+- The transitional directory uses canonical mentor names and the existing admin-only email. Invitation approval requires a provisioned mentor UID, and dispatch verifies Auth without provisioning. Added a read-only assignment audit and updated the portal and invitation regression cases.
+
+- The local publisher previews UID-based workbook enrichment for assigned or unassigned profiles. Bulk and UID confirmation fill only blank fields covered by the standing workbook audience policy and verified intake provenance. Assignment-scoped shared-interest display and legacy publication remain available. See the [enrichment workflow](docs/FLOWS.md#enrich-a-canonical-profile-by-uid).
+
+- Added the cutover backfill planner, guarded apply, read-only reconciliation and version-checked rollback. The live dry run found 78 additions and zero holds. Fixed repeat-apply comparison of safe workbook integers and Firestore integer reads while retaining typed history. See the [cutover runbook](docs/MIGRATION_PLAN.md#final-cutover-backfill).
+
+- Local admin approvals and the delivery worker use canonical `invitations` jobs. The worker blocks canonical dispatch until legacy jobs are drained, and retains original receipts for reconciliation and resend verification. See the [cutover gate](docs/FLOWS.md#invitation-cutover-gate). Rollout remains pending.
+
+- Mentee and admin selection transactions maintain `users.selection`, the legacy pointers, the assignment, and the selected match together. The trusted reset and import scripts respect the lock. Existing selection backfill and coordinated rules and client rollout remain pending. See the [selection contract](docs/DATABASE_SCHEMA.md#direct-profile-reads-and-assignment-disclosures).
+
+- Both portals support direct canonical profile reads and recipient-specific assignment disclosures, with legacy reads retained during migration. V2 imports maintain recommendation access lookups and the local publisher preserves consent checks. Backfill and rollout remain pending. See the [schema](docs/DATABASE_SCHEMA.md#direct-profile-reads-and-assignment-disclosures).
+
+- The 4 December additive Firestore migration is applied and the deployed compatibility rules match the repository. The 6 December read-only audit confirmed assignments and UID references. Final cutover and legacy retirement remain pending. See the [migration status](docs/SYSTEM_DESIGN.md#migration-status) and [cutover plan](docs/FLOWS.md#approved-cutover-plan).
+
+- Both portals use the sticky shared header and a single branded loading overlay with a spinner. Selected-profile headings remain accessible and no longer occupy a visible title row. The English and Hebrew loader text uses the existing role and verified assignment state.
 
 - Onboarding CSV exports leave missing names and cohorts blank for both mentors and mentees. Invalid required reservation fields stop export and retain recovery state. Added [regression coverage](scripts/import-emulator.test.mjs) for optional fields, recovery, and repeat imports.
 
@@ -12,11 +33,11 @@
 
 - Added the [V2 Excel importer](scripts/import-v2.mjs) with whole-workbook validation, private profile enrichment, Auth UID reuse and guarded recommendation replacement. Updated [import regression cases](scripts/import-emulator.test.mjs) for invalid workbooks, protected assignments, idempotency, and credential preservation. Operational verification is pending.
 
-- Added [transitional Firestore rules](firestore.rules) for UID profiles, migrated assignments, and private invitation history alongside the legacy portal flows. Updated the [mentor portal rules cases](scripts/test-mentor-portal.rules.mjs) for mixed-schema queries, revoked access, and private data boundaries. Verification and deployment are pending.
+- Added [transitional Firestore rules](firestore.rules) for UID profiles, migrated assignments, and private invitation history alongside the legacy portal flows. Updated the [mentor portal rules cases](scripts/test-mentor-portal.rules.mjs) for mixed-schema queries, revoked access, and private data boundaries. The compatibility rules were deployed on 4 December.
 
-- Implemented a separately confirmed [additive migration executor](scripts/migration-execute.mjs). It validates a fresh backup and live plan, resumes reserved Auth provisioning, and journals reversible Firestore changes. Operational rehearsal and rollout remain pending. See the [execution and rollback commands](docs/MIGRATION_PLAN.md#apply-and-resume).
+- Implemented a separately confirmed [additive migration executor](scripts/migration-execute.mjs). It validates a fresh backup and live plan, resumes reserved Auth provisioning, and journals reversible Firestore changes. The production apply is recorded in the migration status above. See the [execution and rollback commands](docs/MIGRATION_PLAN.md#apply-and-resume).
 
-- Added a read-only local [recovery backup and cohort ט planner](scripts/migration-recovery.mjs). The commands export Firestore records and Auth metadata, validate the V2 workbook, and record conflicts and protected assignments without applying changes. The read-only dry run produces an all-mentor provisioning roster, UID migration operations, cohort ט enrichment, and review holds. No migration has been applied. See the [runbook](docs/FLOWS.md#local-backup-and-dry-run-commands).
+- Added a read-only local [recovery backup and cohort ט planner](scripts/migration-recovery.mjs). The commands export Firestore records and Auth metadata, validate the V2 workbook, and record conflicts and protected assignments without applying changes. The read-only dry run produces an all-mentor provisioning roster, UID migration operations, cohort ט enrichment, and review holds. See the [runbook](docs/FLOWS.md#local-backup-and-dry-run-commands).
 
 - My Mentor’s next steps reflect the current assignment’s invitation and portal access in English and Hebrew. Mentees use their existing assignment access. See the [dashboard case](src/app/pages/matches/matches.component.spec.ts).
 

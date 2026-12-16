@@ -38,7 +38,7 @@ describe('MatchesComponent mentor selection', () => {
   beforeEach(() => {
     matches = [1, 2, 3, 4, 5].map(rank => ({
       id: `match-${rank}`,
-      menteeId: 'mentee-a',
+      menteeUid: 'mentee-a',
       mentorKey: `mentor-${rank}`,
       rank,
       matchScore: 100 - rank,

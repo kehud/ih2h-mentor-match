@@ -10,6 +10,10 @@ Review these documents before changing matching, onboarding, administration, or 
 
 ## Architecture and migration documentation
 
+Obtain explicit prior user approval before implementing any architecture or schema change. Approval of design documentation covers the documentation only.
+
+The canonical profile disclosure policy is permanently approved. Shareable workbook profile fields may appear on canonical profiles, including mentee goals and cohort for the assigned mentor. Keep the existing passed-recommendation behavior. Both assigned participants may see each other’s consented email and phone, with no contact disclosure before assignment. Directional match reasons stay recipient-specific. Keep private intake, operational metadata and consent evidence outside counterpart-readable profile documents. Verified V2 fields use this standing audience approval. Require a fresh preview and confirmation without separate per-field approval files. Keep consent checks for legacy or pair-specific publication outside the V2 policy.
+
 Before changing application architecture, Firestore schema or rules, imports, assignments, onboarding, invitations, or migration tooling, read all four living design documents:
 
 - [System design](docs/SYSTEM_DESIGN.md)

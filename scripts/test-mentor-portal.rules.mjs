@@ -2,7 +2,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { Timestamp, collection, deleteDoc, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { Timestamp, collection, deleteDoc, deleteField, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 
 const assignedAt = Timestamp.fromMillis(1000);
 let environment;
@@ -27,10 +27,9 @@ beforeEach(async () => {
   await privileged(async db => {
     const batch = writeBatch(db);
     for (const [path, value] of Object.entries({
-      'users/mentor-uid': { role: 'mentor', mentorKey: 'mentor-key' },
+      'users/mentor-uid': { role: 'mentor', mentorKey: 'mentor-key', email: recipient },
       'users/other-uid': { role: 'mentor', mentorKey: 'mentor-key' },
-      'mentorBindings/mentor-key': { uid: 'mentor-uid' },
-      'mentorAssignments/mentor-key': { menteeUid: 'mentee-uid', assignedAt },
+      'mentorAssignments/mentor-key': { menteeUid: 'mentee-uid', mentorUid: 'mentor-uid', matchId: 'match', assignedAt },
       'mentorSharedProfiles/mentor-key': { menteeUid: 'mentee-uid', assignedAt, displayName: 'Approved name' },
       'mentees/mentee-uid': { email: 'private@example.test' },
       'mentees/mentor-uid': { email: 'legacy@example.test' }
@@ -61,8 +60,8 @@ test('assignment replacement, removal and UID revocation invalidate profile acce
   await privileged(db => deleteDoc(doc(db, 'mentorAssignments/mentor-key')));
   await assertFails(getDoc(profile));
   await privileged(async db => {
-    await setDoc(doc(db, 'mentorAssignments/mentor-key'), { menteeUid: 'mentee-uid', assignedAt });
-    await deleteDoc(doc(db, 'mentorBindings/mentor-key'));
+    await setDoc(doc(db, 'mentorAssignments/mentor-key'), { menteeUid: 'mentee-uid', mentorUid: 'mentor-uid', matchId: 'match', assignedAt });
+    await updateDoc(doc(db, 'users/mentor-uid'), { mentorKey: 'revoked-key' });
   });
   await assertFails(getDoc(profile));
 });
@@ -96,16 +95,18 @@ async function seedInvitationApproval() {
     batch.set(doc(db, 'users/denied-admin'), { role: 'admin', canApproveInvitations: false });
     batch.set(doc(db, 'users/string-permission-admin'), { role: 'admin', canApproveInvitations: 'true' });
     batch.set(doc(db, 'users/flagged-mentee'), { role: 'mentee', canApproveInvitations: true });
-    batch.update(doc(db, 'mentees/mentee-uid'), { selectedMentorKey: 'mentor-key', firstName: 'Approved', lastName: 'Name' });
-    batch.set(doc(db, 'adminMentors/mentor-key'), { mentorEmail: recipient });
+    batch.set(doc(db, 'users/mentee-uid'), { role: 'mentee', selection: { matchId: 'match', mentorKey: 'mentor-key' } });
+    batch.set(doc(db, 'menteeProfiles/mentee-uid'), { uid: 'mentee-uid', firstName: 'Approved', lastName: 'Name' });
+    batch.set(doc(db, 'adminMentors/mentor-key'), { mentorEmail: 'obsolete@example.test' });
     await batch.commit();
   });
 }
 
-function approve(db, id = invitationId, overrides = {}, profile) {
+function approve(db, id = invitationId, overrides = {}, profile, collectionName = 'invitations') {
   const batch = writeBatch(db);
   if (profile) batch.set(doc(db, 'mentorSharedProfiles/mentor-key'), profile);
-  batch.set(doc(db, 'mentorInvitations', id), {
+  batch.set(doc(db, collectionName, id), {
+    ...(collectionName === 'invitations' ? { kind: 'mentor', dispatchable: true } : {}),
     mentorKey: 'mentor-key', menteeUid: 'mentee-uid', assignedAt, recipient,
     approvedBy: 'operator', approvedAt: serverTimestamp(), state: 'approved', ...overrides
   });
@@ -123,14 +124,17 @@ test('only an authorized operator can approve once and no client can mark delive
     await assertFails(approve(client, invitationId, { approvedBy: uid }));
   }
   await assertFails(approve(operator, invitationId, { recipient: 'redirect@example.test' }));
+  await assertFails(approve(operator, invitationId, { dispatchable: false }));
+  await assertFails(approve(operator, invitationId, {}, undefined, 'mentorInvitations'));
   await assertFails(updateDoc(doc(operator, 'mentorAssignments/mentor-key'), {
     invitationId, invitationState: 'approved', invitationApprovedAt: serverTimestamp()
   }));
   await assertSucceeds(approve(operator));
   await assertFails(approve(operator, 'invitation0000000002'));
-  await assertFails(updateDoc(doc(operator, 'mentorInvitations', invitationId), { state: 'sent' }));
+  assert.equal((await getDoc(doc(operator, 'invitations', invitationId))).get('state'), 'approved');
+  await assertFails(updateDoc(doc(operator, 'invitations', invitationId), { state: 'sent' }));
   await assertFails(updateDoc(doc(operator, 'mentorAssignments/mentor-key'), { invitationState: 'sent' }));
-  await assertFails(getDoc(doc(mentor, 'mentorInvitations', invitationId)));
+  await assertFails(getDoc(doc(mentor, 'invitations', invitationId)));
 });
 
 test('clients cannot grant approval or change roles through a login timestamp update', async () => {
@@ -150,11 +154,16 @@ test('clients cannot grant approval or change roles through a login timestamp up
 test('approval requires the current assignment, saved selection and approved profile', async () => {
   await seedInvitationApproval();
   const operator = environment.authenticatedContext('operator').firestore();
+  await assertFails(getDoc(doc(operator, 'users/mentor-uid')));
+  await assertFails(approve(operator, invitationId, { recipient: 'obsolete@example.test' }));
+  await privileged(db => updateDoc(doc(db, 'mentorAssignments/mentor-key'), { mentorUid: deleteField() }));
+  await assertFails(approve(operator));
+  await privileged(db => updateDoc(doc(db, 'mentorAssignments/mentor-key'), { mentorUid: 'mentor-uid' }));
   await assertFails(approve(operator, invitationId, { assignedAt: Timestamp.fromMillis(2000) }));
-  await privileged(db => updateDoc(doc(db, 'mentees/mentee-uid'), { selectedMentorKey: 'other-key' }));
+  await privileged(db => updateDoc(doc(db, 'users/mentee-uid'), { 'selection.mentorKey': 'other-key' }));
   await assertFails(approve(operator));
   await privileged(async db => {
-    await updateDoc(doc(db, 'mentees/mentee-uid'), { selectedMentorKey: 'mentor-key' });
+    await updateDoc(doc(db, 'users/mentee-uid'), { 'selection.mentorKey': 'mentor-key' });
     await deleteDoc(doc(db, 'mentorSharedProfiles/mentor-key'));
   });
   await assertFails(approve(operator));
@@ -213,7 +222,7 @@ test('only a confirmed resend can replace a successful job; an in-flight resend 
   const sentAt = Timestamp.fromMillis(5000);
   await privileged(async db => {
     const batch = writeBatch(db);
-    batch.update(doc(db, 'mentorInvitations', invitationId), { state: 'sent', invitedAt: sentAt });
+    batch.update(doc(db, 'invitations', invitationId), { state: 'sent', invitedAt: sentAt });
     batch.update(doc(db, 'mentorAssignments/mentor-key'), { invitationState: 'sent', invitedAt: sentAt });
     await batch.commit();
   });
@@ -224,12 +233,42 @@ test('only a confirmed resend can replace a successful job; an in-flight resend 
   };
   await privileged(db => updateDoc(doc(db, 'mentorAssignments/mentor-key'), connected));
   await assertFails(approve(operator, resend, { resendOf: invitationId }));
-  await privileged(db => setDoc(doc(db, 'mentorAssignments/mentor-key'), {
-    menteeUid: 'mentee-uid', assignedAt, invitationId, invitationState: 'sent', invitedAt: sentAt
+  await privileged(db => updateDoc(doc(db, 'mentorAssignments/mentor-key'), {
+    portalMenteeUid: deleteField(),
+    portalAssignmentAt: deleteField(),
+    firstPortalAccessAt: deleteField()
   }));
   await assertSucceeds(approve(operator, resend, { resendOf: invitationId }));
   await assertFails(approve(operator, third, { resendOf: invitationId }));
   assert.equal((await getDoc(doc(operator, 'mentorAssignments/mentor-key'))).get('invitedAt').toMillis(), 5000);
+});
+
+test('a canonical resend can use an original legacy receipt while the history copy stays read-only', async () => {
+  await seedInvitationApproval();
+  const operator = environment.authenticatedContext('operator').firestore();
+  const sentAt = Timestamp.fromMillis(5000);
+  const resend = 'invitation0000000002';
+  await privileged(async db => {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'mentorInvitations', invitationId), {
+      mentorKey: 'mentor-key', menteeUid: 'mentee-uid', assignedAt, recipient, state: 'sent', invitedAt: sentAt
+    });
+    batch.set(doc(db, 'invitations', invitationId), {
+      kind: 'mentor', dispatchable: false, sourcePath: `mentorInvitations/${invitationId}`
+    });
+    batch.update(doc(db, 'mentorAssignments/mentor-key'), {
+      invitationId, invitationState: 'sent', invitedAt: sentAt
+    });
+    await batch.commit();
+  });
+  await assertFails(updateDoc(doc(operator, 'invitations', invitationId), { dispatchable: true }));
+  await assertSucceeds(getDoc(doc(operator, 'mentorInvitations', invitationId)));
+  await assertFails(getDoc(doc(mentor, 'mentorInvitations', invitationId)));
+  await privileged(db => updateDoc(doc(db, 'mentorInvitations', invitationId), { recipient: 'different@example.test' }));
+  await assertFails(approve(operator, resend, { resendOf: invitationId }));
+  await privileged(db => updateDoc(doc(db, 'mentorInvitations', invitationId), { recipient }));
+  await assertSucceeds(approve(operator, resend, { resendOf: invitationId }));
+  assert.equal((await getDoc(doc(operator, 'invitations', invitationId))).get('dispatchable'), false);
 });
 
 test('UID profiles allow exact reads for the matching role and admins, with trusted-only writes', async () => {
@@ -240,6 +279,7 @@ test('UID profiles allow exact reads for the matching role and admins, with trus
     await setDoc(doc(db, 'menteeProfiles/mentee-uid'), { uid: 'mentee-uid', firstName: 'Mentee' });
     await setDoc(doc(db, 'mentorProfiles/other-uid'), { uid: 'mentor-uid' });
     await setDoc(doc(db, 'menteeProfiles/mentor-uid'), { uid: 'mentor-uid' });
+    await deleteDoc(doc(db, 'mentorAssignments/mentor-key'));
   });
   const mentee = environment.authenticatedContext('mentee-uid').firestore();
   const admin = environment.authenticatedContext('ordinary-admin').firestore();
@@ -267,6 +307,7 @@ test('migrated assignments support approval and portal access and reject stale o
   await seedInvitationApproval();
   const assignment = 'mentorAssignments/mentor-key';
   const profile = 'mentorSharedProfiles/mentor-key';
+  const canonicalProfile = 'menteeProfiles/mentee-uid';
   await privileged(async db => {
     const batch = writeBatch(db);
     batch.update(doc(db, assignment), { mentorUid: 'mentor-uid', matchId: 'match' });
@@ -288,15 +329,22 @@ test('migrated assignments support approval and portal access and reject stale o
 
   await privileged(db => updateDoc(doc(db, profile), { mentorUid: 'other-uid' }));
   await assertFails(getDoc(doc(mentor, profile)));
+  await assertSucceeds(getDoc(doc(mentor, canonicalProfile)));
+  await assertSucceeds(updateDoc(doc(mentor, assignment), { lastPortalAccessAt: serverTimestamp() }));
+
+  await privileged(db => deleteDoc(doc(db, canonicalProfile)));
+  await assertFails(getDoc(doc(mentor, canonicalProfile)));
   await assertFails(updateDoc(doc(mentor, assignment), { lastPortalAccessAt: serverTimestamp() }));
   await privileged(async db => {
     const batch = writeBatch(db);
     batch.update(doc(db, assignment), { mentorUid: 'other-uid' });
     batch.update(doc(db, profile), { mentorUid: 'other-uid' });
+    batch.set(doc(db, canonicalProfile), { uid: 'mentee-uid', displayName: 'Approved Name' });
     await batch.commit();
   });
   await assertFails(getDoc(doc(mentor, assignment)));
   await assertFails(getDoc(doc(mentor, profile)));
+  await assertFails(getDoc(doc(mentor, canonicalProfile)));
   await assertFails(updateDoc(doc(mentor, assignment), { lastPortalAccessAt: serverTimestamp() }));
 
   await privileged(async db => {
@@ -309,6 +357,7 @@ test('migrated assignments support approval and portal access and reject stale o
   await assertFails(updateDoc(doc(mentor, assignment), { lastPortalAccessAt: serverTimestamp() }));
   await privileged(db => deleteDoc(doc(db, assignment)));
   await assertFails(getDoc(doc(mentor, profile)));
+  await assertFails(getDoc(doc(mentor, canonicalProfile)));
 });
 
 test('unified history is operator-only and clients cannot access intake or the migration journal', async () => {
@@ -340,7 +389,7 @@ test('unified history is operator-only and clients cannot access intake or the m
 });
 
 
-test('the current mentee match query returns legacy and migrated matches without granting access by the added UID', async () => {
+test('the current mentee match query uses canonical ownership and ignores the legacy alias', async () => {
   await privileged(async db => {
     const batch = writeBatch(db);
     batch.set(doc(db, 'users/mentee-uid'), { role: 'mentee' });
@@ -349,15 +398,16 @@ test('the current mentee match query returns legacy and migrated matches without
       menteeId: 'mentee-uid', mentorKey: 'mentor-key', menteeUid: 'mentee-uid', mentorUid: 'mentor-uid'
     });
     batch.set(doc(db, 'matches/other-owner'), {
-      menteeId: 'another-mentee', mentorKey: 'mentor-key', menteeUid: 'mentee-uid'
+      menteeId: 'mentee-uid', mentorKey: 'mentor-key', menteeUid: 'another-mentee'
     });
     await batch.commit();
   });
   const mentee = environment.authenticatedContext('mentee-uid').firestore();
   const matches = collection(mentee, 'matches');
-  const snapshot = await assertSucceeds(getDocs(query(matches, where('menteeId', '==', 'mentee-uid'))));
-  assert.deepEqual(snapshot.docs.map(match => match.id).sort(), ['legacy', 'migrated']);
+  const snapshot = await assertSucceeds(getDocs(query(matches, where('menteeUid', '==', 'mentee-uid'))));
+  assert.deepEqual(snapshot.docs.map(match => match.id).sort(), ['migrated']);
   await assertFails(getDoc(doc(mentee, 'matches/other-owner')));
+  await assertFails(getDoc(doc(mentee, 'matches/legacy')));
   await assertFails(getDoc(doc(mentor, 'matches/migrated')));
   await assertFails(updateDoc(doc(mentee, 'matches/migrated'), { mentorUid: 'other-uid' }));
 });

@@ -76,7 +76,7 @@ export class MatchesService {
 
         const matchesQuery = query(
           collection(db, 'matches'),
-          where('menteeId', '==', user.uid)
+          where('menteeUid', '==', user.uid)
         );
 
         const mentorAssignments = new Map<string, AssignmentAvailability | null>();
@@ -178,7 +178,7 @@ export class MatchesService {
     const mentorKey = match.mentorKey;
     const matchRef = doc(db, 'matches', matchId);
     const assignmentRef = doc(db, 'mentorAssignments', mentorKey);
-    const menteeRef = doc(db, 'mentees', user.uid);
+    const userRef = doc(db, 'users', user.uid);
 
     try {
       const existing = await getDocsFromServer(query(collection(db, 'mentorAssignments'),
@@ -188,33 +188,36 @@ export class MatchesService {
       if (!existing.empty) throw new MenteeAlreadySelectedError();
 
       await runTransaction(db, async transaction => {
-        const [matchSnapshot, assignmentSnapshot, menteeSnapshot] = await Promise.all([
+        const [matchSnapshot, assignmentSnapshot, userSnapshot] = await Promise.all([
           transaction.get(matchRef),
           transaction.get(assignmentRef),
-          transaction.get(menteeRef)
+          transaction.get(userRef)
         ]);
+
+        if (userSnapshot.get('selection') !== undefined) throw new MenteeAlreadySelectedError();
 
         this.assertSelectionCanBeSaved(
           transaction,
           matchSnapshot.data() as Partial<Match> | undefined,
           assignmentSnapshot.exists(),
-          menteeSnapshot.data() as { selectedMentorKey?: string; selectedMatchId?: string; firstSelectionAt?: unknown } | undefined,
+          userSnapshot.get('firstSelectionAt'),
           user.uid,
           mentorKey,
           matchId,
           matchRef,
           assignmentRef,
-          menteeRef
+          userRef
         );
       });
     } catch (error) {
-      const profile = await getDocFromServer(menteeRef).catch(() => null);
+      const profile = await getDocFromServer(userRef).catch(() => null);
       if (!profile?.exists() || auth.currentUser?.uid !== user.uid) {
         throw error;
       }
 
-      if (profile.get('selectedMentorKey') || profile.get('selectedMatchId')) {
-        if (profile.get('selectedMatchId') === matchId && profile.get('selectedMentorKey') === mentorKey) {
+      const selection = profile.get('selection');
+      if (selection !== undefined) {
+        if (selection?.matchId === matchId && selection?.mentorKey === mentorKey) {
           const saved = await getDocFromServer(assignmentRef).catch(() => null);
           if (saved?.get('menteeUid') === user.uid && (saved.get('matchId') ?? matchId) === matchId) return;
         }
@@ -249,33 +252,23 @@ export class MatchesService {
     }
 
     const matchRef = doc(db, 'matches', match.id);
-    const menteeRef = doc(db, 'mentees', user.uid);
+    const userRef = doc(db, 'users', user.uid);
 
     await runTransaction(db, async transaction => {
-      const [matchSnapshot, menteeSnapshot] = await Promise.all([
+      const [matchSnapshot, userSnapshot] = await Promise.all([
         transaction.get(matchRef),
-        transaction.get(menteeRef)
+        transaction.get(userRef)
       ]);
       const storedMatch = matchSnapshot.data() as Partial<Match> | undefined;
-      const mentee = menteeSnapshot.data() as {
-        feedbackActionCount?: unknown;
-        selectedMentorKey?: string;
-        selectedMatchId?: string;
-      } | undefined;
-
       if (!storedMatch || !matchBelongsTo(storedMatch as Match, user.uid) || !matchSnapshot.exists()) {
         throw new Error('Match does not belong to the authenticated mentee.');
       }
 
-      if (mentee?.selectedMentorKey || mentee?.selectedMatchId) {
+      if (userSnapshot.get('selection') !== undefined) {
         throw new MenteeAlreadySelectedError();
       }
 
-      const feedbackActionCount = typeof mentee?.feedbackActionCount === 'number'
-        && Number.isInteger(mentee.feedbackActionCount)
-        && mentee.feedbackActionCount >= 0
-        ? mentee.feedbackActionCount
-        : 0;
+      const feedbackActionCount: number = userSnapshot.get('feedbackActionCount') ?? 0;
 
       if (feedbackActionCount >= 5) {
         throw new FeedbackActionLimitError();
@@ -292,9 +285,7 @@ export class MatchesService {
       transaction.update(matchRef, {
         decision: storedMatch.decision === 'passed' ? 'pending' : 'passed'
       });
-      transaction.set(menteeRef, {
-        feedbackActionCount: feedbackActionCount + 1
-      }, { merge: true });
+      transaction.update(userRef, { feedbackActionCount: feedbackActionCount + 1 });
     });
   }
 
@@ -302,13 +293,13 @@ export class MatchesService {
     transaction: Transaction,
     match: Partial<Match> | undefined,
     assignmentExists: boolean,
-    mentee: { selectedMentorKey?: string; selectedMatchId?: string; firstSelectionAt?: unknown } | undefined,
+    firstSelectionAt: unknown,
     menteeUid: string,
     mentorKey: string,
     matchId: string,
     matchRef: ReturnType<typeof doc>,
     assignmentRef: ReturnType<typeof doc>,
-    menteeRef: ReturnType<typeof doc>
+    userRef: ReturnType<typeof doc>
   ): void {
     if (!match || !matchBelongsTo(match as Match, menteeUid) || !match.mentorKey) {
       throw new Error('Match does not belong to the authenticated mentee.');
@@ -316,10 +307,6 @@ export class MatchesService {
 
     if (match.mentorKey !== mentorKey) {
       throw new Error('Match mentor has changed. Please refresh and try again.');
-    }
-
-    if (mentee?.selectedMentorKey || mentee?.selectedMatchId) {
-      throw new MenteeAlreadySelectedError();
     }
 
     if (match.decision === 'selected') throw new MenteeAlreadySelectedError();
@@ -337,13 +324,10 @@ export class MatchesService {
       ...(match.mentorUid ? { mentorUid: match.mentorUid } : {})
     });
 
-    transaction.set(menteeRef, {
-      selectedMatchId: matchId,
-      selectedMentorKey: mentorKey,
-      selectedMentorRank: match.rank,
-      selectedAt: selectionTimestamp,
-      ...(mentee && 'firstSelectionAt' in mentee ? {} : { firstSelectionAt: selectionTimestamp })
-    }, { merge: true });
+    transaction.update(userRef, {
+      selection: { matchId, mentorKey },
+      ...(firstSelectionAt === undefined ? { firstSelectionAt: selectionTimestamp } : {})
+    });
     transaction.update(matchRef, { decision: 'selected' });
   }
 }

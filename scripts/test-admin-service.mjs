@@ -58,9 +58,9 @@ beforeEach(async () => {
     'users/mentee-b': { role: 'mentee' },
     'mentees/mentee-a': { email: 'a@example.test' },
     'mentees/mentee-b': { email: 'b@example.test' },
-    'matches/match-a': { menteeId: 'mentee-a', mentorKey: 'mentor-a', decision: 'pending', rank: 1 },
-    'matches/match-b': { menteeId: 'mentee-b', mentorKey: 'mentor-a', decision: 'pending', rank: 1 },
-    'adminMentors/mentor-a': { mentorFullName: 'Current mentor' },
+    'matches/match-a': { menteeUid: 'mentee-a', mentorKey: 'mentor-a', decision: 'pending', rank: 1 },
+    'matches/match-b': { menteeUid: 'mentee-b', mentorKey: 'mentor-a', decision: 'pending', rank: 1 },
+    'adminMentors/mentor-a': { mentorFullName: 'Ignored directory name', mentorEmail: 'mentor@example.test' },
     'adminMentors/old-mentor': { mentorFullName: 'Historical mentor' }
   });
   injector = createEnvironmentInjector([{ provide: Firestore, useValue: admin._delegate ?? admin }], null);
@@ -75,8 +75,8 @@ test('dashboard hides historical unassigned mentors without deleting records', a
 
 test('groups current matches by known mentee cohort and keeps assignment global', async () => {
   await seed({
-    'mentees/mentee-a': { email: 'a@example.test', cohort: ' Pilot ' },
-    'matches/orphan': { menteeId: 'missing-profile', mentorKey: 'mentor-a' },
+    'menteeProfiles/mentee-a': { uid: 'mentee-a', cohort: ' Pilot ' },
+    'matches/orphan': { menteeUid: 'missing-profile', mentorKey: 'mentor-a' },
     'mentorAssignments/mentor-a': { menteeUid: 'mentee-b' }
   });
   const { mentorRows: [mentor] } = await service.getDashboard();
@@ -116,12 +116,18 @@ test('preserves assignments even when the assigned account is excluded from the 
   assert.equal(dashboard.mentorRows.find(row => row.id === 'old-mentor').assignmentStatus, 'assigned');
 });
 
-test('preserves a profile selection even if its assignment record is missing', async () => {
-  await seed({ 'mentees/mentee-a': { email: 'a@example.test', selectedMentorKey: 'old-mentor' } });
+test('reserves a mentor for a canonical selection even if the assignment is missing', async () => {
+  await seed({
+    'users/mentee-a': { role: 'mentee', selection: { matchId: 'missing-match', mentorKey: 'old-mentor' } },
+    'mentees/mentee-a': { email: 'a@example.test', selectedMentorKey: 'legacy-only-mentor' },
+    'adminMentors/legacy-only-mentor': { mentorFullName: 'Legacy-only mentor' }
+  });
   const dashboard = await service.getDashboard();
   const mentor = dashboard.mentorRows.find(row => row.id === 'old-mentor');
-  assert.equal(mentor.assignmentStatus, 'assigned');
+  assert.equal(mentor?.assignmentStatus, 'assigned');
   assert.equal(mentor.assignedMenteeUid, 'mentee-a');
+  assert.deepEqual(dashboard.rows.find(row => row.id === 'mentee-a').assignedMentorKeys, []);
+  assert.equal(dashboard.mentorRows.some(row => row.id === 'legacy-only-mentor'), false);
 });
 
 test('removes only the target match and updates cached matches without a dashboard reload', async () => {
@@ -137,9 +143,9 @@ test('removes only the target match and updates cached matches without a dashboa
 });
 
 for (const records of [
-  { 'matches/match-a': { menteeId: 'mentee-a', mentorKey: 'mentor-a', decision: 'selected' } },
-  { 'mentees/mentee-a': { selectedMatchId: 'match-a' } },
-  { 'mentees/mentee-a': { selectedMentorKey: 'mentor-a' } },
+  { 'matches/match-a': { menteeUid: 'mentee-a', mentorKey: 'mentor-a', decision: 'selected' } },
+  { 'users/mentee-a': { role: 'mentee', selection: { matchId: 'match-a', mentorKey: 'other' } } },
+  { 'users/mentee-a': { role: 'mentee', selection: { matchId: 'other', mentorKey: 'mentor-a' } } },
   { 'mentorAssignments/mentor-a': { menteeUid: 'mentee-a' } },
   { 'mentorAssignments/mentor-a': { menteeUid: 'mentee-b' } }
 ]) {
@@ -182,12 +188,13 @@ test('canonical names and cohort populate the dashboard while the current assign
   assert.equal(mentee.selectedMatchId, 'match-a');
   const mentor = dashboard.mentorRows.find(item => item.id === 'mentor-a');
   assert.equal(mentor.mentorFullName, 'Canonical Mentor');
+  assert.equal(mentor.mentorEmail, 'mentor@example.test');
   assert.equal(mentor.assignedMenteeUid, 'mentee-a');
 });
 
-test('writes the verified match and mentor UID on a new assignment while retaining legacy pointers', async () => {
+test('writes the verified match and mentor UID on a new assignment through the canonical selection lock', async () => {
   await seed({
-    'mentorBindings/mentor-a': { uid: 'mentor-uid' },
+    'users/mentor-uid': { role: 'mentor', mentorKey: 'mentor-a' },
     'matches/match-a': { menteeId: 'mentee-a', menteeUid: 'mentee-a', mentorUid: 'mentor-uid',
       mentorKey: 'mentor-a', decision: 'pending', rank: 1 }
   });
@@ -195,11 +202,12 @@ test('writes the verified match and mentor UID on a new assignment while retaini
   const assignment = await getDoc(doc(admin, 'mentorAssignments/mentor-a'));
   assert.equal(assignment.get('mentorUid'), 'mentor-uid');
   assert.equal(assignment.get('matchId'), 'match-a');
-  assert.equal((await getDoc(doc(admin, 'mentees/mentee-a'))).get('selectedMentorKey'), 'mentor-a');
+  assert.equal((await getDoc(doc(admin, 'users/mentee-a'))).get('selection.mentorKey'), 'mentor-a');
+  assert.equal((await getDoc(doc(admin, 'mentees/mentee-a'))).get('selectedMentorKey'), undefined);
 });
 
-test('legacy locks block availability and admin selection without producing a verified assignment', async () => {
-  await seed({ 'mentees/mentee-b': { email: 'b@example.test', selectedMatchId: 'match-b' } });
+test('canonical locks block availability and admin selection without producing a verified assignment', async () => {
+  await seed({ 'users/mentee-b': { role: 'mentee', selection: { matchId: 'match-b', mentorKey: 'mentor-a' } } });
   const dashboard = await service.getDashboard();
   const mentor = dashboard.mentorRows.find(row => row.id === 'mentor-a');
   assert.equal(mentor.assignmentStatus, 'assigned');
@@ -210,9 +218,9 @@ test('legacy locks block availability and admin selection without producing a ve
   assert.equal((await getDoc(doc(admin, 'mentorAssignments/mentor-a'))).exists(), false);
 });
 
-test('a verified assignment takes precedence over competing legacy selection claims', async () => {
+test('a verified assignment takes precedence over competing canonical selection claims', async () => {
   await seed({
-    'mentees/mentee-b': { selectedMentorKey: 'mentor-a' },
+    'users/mentee-b': { role: 'mentee', selection: { matchId: 'match-b', mentorKey: 'mentor-a' } },
     'mentorAssignments/mentor-a': { menteeUid: 'mentee-a' }
   });
   const dashboard = await service.getDashboard();

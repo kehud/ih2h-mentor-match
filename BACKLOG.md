@@ -88,4 +88,5 @@ The transitional mentor directory and invitation gate are implemented locally. P
 
 - V3 is live at `bb313bc`. The operator verified Firestore participant authorization. GitHub Hosting auto-deploy remains active for pushes to `main`.
 - Retain `mentorInvitations`: the V3 worker still reads original sent receipts to verify resend ancestry, checks unresolved legacy dispatches, and blocks legacy ID collisions. Retain historical shared profiles until deployed-consumer and parity sign-off.
-- Keep the read-only maintenance login fallback as a separate local change. Track remaining dependency advisories that require incompatible upgrades or lack a compatible fix.
+- Keep the read-only maintenance login fallback as a separate local change.
+- Production dependency audit: zero critical, five high, zero moderate. The `jsonwebtoken`-scoped `semver` pin to `7.8.6` satisfies its declared `^7.5.4` range. The five high reports share the same gRPC advisory chain. AngularFire 20 uses Firebase 11, whose Firestore adapter requires `@grpc/grpc-js~1.9.0`. The upstream patched Firebase SDK requires a coordinated Angular/AngularFire upgrade. Review this when a supported upgrade is available. The affected gRPC server paths have no identified application server consumer.

@@ -84,4 +84,8 @@ All sensors are in **Discovery** under `T-005`. Priority, metric definition, mea
 
 The transitional mentor directory and invitation gate are implemented locally. Pending tasks include emulator verification, the read-only assignment audit, hold reconciliation, and coordinated rollout. [Rollout procedure](docs/FLOWS.md#transitional-mentor-directory-rollout)
 
-The V3 matching candidate is local. Pending release checks include workbook validation, live data parity under a write pause, explicit approval of retained assignments and rollout reconciliation. [V3 migration](docs/MIGRATION_PLAN.md#v3-cutover)
+## V3 security and maintenance
+
+- V3 is live at `bb313bc`. The operator verified Firestore participant authorization. GitHub Hosting auto-deploy remains active for pushes to `main`.
+- Retain `mentorInvitations`: the V3 worker still reads original sent receipts to verify resend ancestry, checks unresolved legacy dispatches, and blocks legacy ID collisions. Retain historical shared profiles until deployed-consumer and parity sign-off.
+- Keep the read-only maintenance login fallback as a separate local change. Track remaining dependency advisories that require incompatible upgrades or lack a compatible fix.

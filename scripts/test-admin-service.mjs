@@ -70,7 +70,10 @@ beforeEach(async () => {
 test('dashboard hides historical unassigned mentors without deleting records', async () => {
   const dashboard = await service.getDashboard();
   assert.deepEqual(dashboard.mentorRows.map(row => [row.id, row.activeMatchCount]), [['mentor-a', 2]]);
-  assert.equal((await getDoc(doc(admin, 'adminMentors/old-mentor'))).exists(), true);
+  await assert.rejects(getDoc(doc(admin, 'adminMentors/old-mentor')), { code: 'permission-denied' });
+  await environment.withSecurityRulesDisabled(async context => {
+    assert.equal((await getDoc(doc(context.firestore(), 'adminMentors/old-mentor'))).exists(), true);
+  });
 });
 
 test('groups current matches by known mentee cohort and keeps assignment global', async () => {
@@ -137,8 +140,12 @@ test('removes only the target match and updates cached matches without a dashboa
   assert.equal(matches.topMatches.length, 0);
   assert.equal((await getDoc(doc(admin, 'matches/match-a'))).exists(), false);
   assert.equal((await getDoc(doc(admin, 'matches/match-b'))).exists(), true);
-  assert.equal((await getDoc(doc(admin, 'adminMentors/mentor-a'))).exists(), true);
-  assert.deepEqual((await getDoc(doc(admin, 'mentees/mentee-a'))).data(), { email: 'a@example.test' });
+  await environment.withSecurityRulesDisabled(async context => {
+    assert.equal((await getDoc(doc(context.firestore(), 'adminMentors/mentor-a'))).exists(), true);
+  });
+  await environment.withSecurityRulesDisabled(async context => {
+    assert.deepEqual((await getDoc(doc(context.firestore(), 'mentees/mentee-a'))).data(), { email: 'a@example.test' });
+  });
   assert.equal((await service.getDashboard()).mentorRows.find(row => row.id === 'mentor-a').activeMatchCount, 1);
 });
 
@@ -175,6 +182,7 @@ test('selection and clearing continue to update all three records and the match 
 
 test('canonical names and cohort populate the dashboard while the current assignment overrides stale pointers', async () => {
   await seed({
+    'users/mentor-uid': { role: 'mentor', mentorKey: 'mentor-a', email: 'canonical-mentor@example.test' },
     'mentees/mentee-a': { email: 'a@example.test', firstName: 'Legacy', selectedMentorKey: 'old-mentor' },
     'menteeProfiles/mentee-a': { uid: 'mentee-a', displayName: 'Canonical Mentee', cohort: 'Cohort ט' },
     'mentorProfiles/mentor-uid': { uid: 'mentor-uid', displayName: 'Canonical Mentor' },
@@ -188,7 +196,7 @@ test('canonical names and cohort populate the dashboard while the current assign
   assert.equal(mentee.selectedMatchId, 'match-a');
   const mentor = dashboard.mentorRows.find(item => item.id === 'mentor-a');
   assert.equal(mentor.mentorFullName, 'Canonical Mentor');
-  assert.equal(mentor.mentorEmail, 'mentor@example.test');
+  assert.equal(mentor.mentorEmail, 'canonical-mentor@example.test');
   assert.equal(mentor.assignedMenteeUid, 'mentee-a');
 });
 
@@ -203,7 +211,9 @@ test('writes the verified match and mentor UID on a new assignment through the c
   assert.equal(assignment.get('mentorUid'), 'mentor-uid');
   assert.equal(assignment.get('matchId'), 'match-a');
   assert.equal((await getDoc(doc(admin, 'users/mentee-a'))).get('selection.mentorKey'), 'mentor-a');
-  assert.equal((await getDoc(doc(admin, 'mentees/mentee-a'))).get('selectedMentorKey'), undefined);
+  await environment.withSecurityRulesDisabled(async context => {
+    assert.equal((await getDoc(doc(context.firestore(), 'mentees/mentee-a'))).get('selectedMentorKey'), undefined);
+  });
 });
 
 test('canonical locks block availability and admin selection without producing a verified assignment', async () => {

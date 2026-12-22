@@ -12,6 +12,7 @@ export interface MentorAssignment extends InvitationSummary {
   mentorUid?: string;
   matchId?: string;
   assignedAt?: unknown;
+  accessState?: 'approved' | 'revoked';
   portalAssignmentAt?: unknown;
   portalMenteeUid?: string;
   firstPortalAccessAt?: unknown;
@@ -56,6 +57,7 @@ export interface AdminMentorRow extends AdminMentor, InvitationSummary {
   assignedMenteeName: string | null;
   assignedMenteeEmail: string | null;
   assignedAt?: unknown;
+  accessState?: 'approved' | 'revoked';
 }
 
 export const RELATIONSHIP_STATUSES = {
@@ -69,6 +71,7 @@ export interface AdminRelationshipRow extends InvitationSummary {
   mentee: AdminMenteeRow;
   mentorKey: string;
   status: RelationshipStatus;
+  accessState?: 'approved' | 'revoked';
 }
 
 export interface AdminDashboard {

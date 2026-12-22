@@ -24,6 +24,7 @@ const workbookProfileFields = {
 function workbookField(role, field) {
   if (field === 'cohort') return role === 'mentee' ? 'cohort' : undefined;
   if (field === 'languages') return role + 'Languages';
+  if (field === 'email' || field === 'phone') return role + (field === 'email' ? 'Email' : 'Phone');
   const parts = /^(.*)(En|He)$/.exec(field);
   if (!parts || !Object.hasOwn(workbookProfileFields, parts[1])) return undefined;
   if (parts[1] === 'goals' && role !== 'mentee') return undefined;
@@ -34,8 +35,8 @@ function isEmptyProfileField(value) {
   return value == null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && !value.length);
 }
 
-const workbookAudience = { mentor: 'recommendations-and-assignment', mentee: 'assigned-mentor' };
-const shareableFields = new Set(['uid', 'displayName', 'firstName', 'lastName', 'cohort', 'languages',
+const workbookAudience = { mentor: 'approved-assigned-mentee', mentee: 'approved-assigned-mentor' };
+const shareableFields = new Set(['uid', 'displayName', 'firstName', 'lastName', 'cohort', 'languages', 'email', 'phone',
   ...['summary', 'personalBackground', 'professionalBackground', 'goals', 'interests', 'hobbies']
     .flatMap(name => [name + 'En', name + 'He'])]);
 
@@ -83,7 +84,8 @@ async function inspectCanonicalProfile(db, tx, { uid, subject, row, fields }, wo
   for (const field of fields) {
     const source = workbookField(subject, field);
     const raw = row[source];
-    const stored = field === 'cohort' ? intake.get('cohort') : intake.get('v2.fields')?.[source];
+    const stored = field === 'email' ? normalize(user.get('email'))
+      : field === 'cohort' ? intake.get('cohort') : intake.get('v2.fields')?.[source];
     if (isEmptyProfileField(raw)) {
       result.notices.push(`Workbook has no value for ${field}.`);
       continue;
@@ -92,10 +94,14 @@ async function inspectCanonicalProfile(db, tx, { uid, subject, row, fields }, wo
       result.holds.push({ field, reason: 'Workbook value differs from verified intake.' });
       continue;
     }
-    const value = field === 'languages' ? raw : text(raw);
+    const rawPhone = field === 'phone' ? raw.trim().replace(/[ ().-]/g, '') : '';
+    const value = field === 'phone' ? (/^05\d{8}$/.test(rawPhone) ? '+972' + rawPhone.slice(1) : rawPhone.replace(/^00/, '+'))
+      : field === 'languages' ? raw : text(raw);
     const strings = Array.isArray(value) ? value : [value];
-    if (!strings.every(item => typeof item === 'string' && item.trim() && item.length <= 2000
-      && !/[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\+?\d[ .()-]?){9,}/.test(item))) {
+    const validContact = field === 'email' ? /^[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(value)
+      && value.length <= 254 : field === 'phone' ? /^\+[1-9]\d{7,14}$/.test(value) : undefined;
+    if (validContact === false || (validContact === undefined && !strings.every(item => typeof item === 'string' && item.trim() && item.length <= 2000
+      && !/[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\+?\d[ .()-]?){9,}/.test(item)))) {
       result.holds.push({ field, reason: 'Value exceeds profile limits or appears to contain contact information.' });
       continue;
     }
@@ -108,12 +114,14 @@ async function inspectCanonicalProfile(db, tx, { uid, subject, row, fields }, wo
 }
 
 export async function enrichCanonicalProfile({
-  db, auth, target, uid, operatorUid, subject, fields, workbook, bulk = false, confirmation
+  db, auth, target, uid, operatorUid, subject, fields, workbook, bulk = false, confirmation, parityMentorKey
 }) {
   requireState(keyPattern.test(operatorUid ?? '') && typeof target === 'string'
     && (bulk || (keyPattern.test(uid ?? '') && Object.hasOwn(workbookAudience, subject))),
   'Supply a target and operator, and either bulk mode or a profile UID and role.');
   requireState(workbook && !workbook.errors.length, 'The V2 workbook failed validation.');
+  requireState(parityMentorKey === undefined || (!bulk && subject === 'mentee' && keyPattern.test(parityMentorKey)),
+    'Shared-profile backfill requires one mentee UID and a valid mentor key.');
   const operatorAccount = await auth.getUser(operatorUid);
   requireState(!operatorAccount.disabled, 'The operator Auth account is disabled.');
 
@@ -126,7 +134,10 @@ export async function enrichCanonicalProfile({
   const candidates = await Promise.all(input.map(async ({ subject, row }) => {
     const requested = bulk ? approvedWorkbookFields(subject) : [...new Set(fields)].sort();
     requireState(requested.length && requested.every(field => workbookField(subject, field)),
-      'Choose supported workbook fields. Names, contact details and pair content are excluded.');
+      'Choose supported workbook fields. Names and pair content are excluded.');
+    requireState(!requested.some(field => field === 'email' || field === 'phone')
+      || (workbook.version === 3 && parityMentorKey === undefined),
+    'Canonical contact requires a verified V3 workbook and explicit fields.');
     if (!row) return { subject, fields: requested, error: 'No workbook row matches the Auth account.' };
     const email = row[subject + 'Email'];
     try {
@@ -150,6 +161,35 @@ export async function enrichCanonicalProfile({
     const profiles = await Promise.all(candidates.map(candidate => candidate.error
       ? { subject: candidate.subject, workbookRow: candidate.row?.row, holds: [{ reason: candidate.error }] }
       : inspectCanonicalProfile(db, tx, candidate, workbook.workbookHash)));
+    if (parityMentorKey && active.length) {
+      const [result] = profiles;
+      const { row, fields } = active[0];
+      const [legacy, assignment, account, profile] = await tx.getAll(
+        db.doc(`mentorSharedProfiles/${parityMentorKey}`), db.doc(`mentorAssignments/${parityMentorKey}`),
+        db.doc(`users/${uid}`), db.doc(result.path));
+      const matchId = assignment.get('matchId');
+      const mentorUid = assignment.get('mentorUid');
+      requireState(keyPattern.test(matchId ?? '') && keyPattern.test(mentorUid ?? '')
+        && assignment.get('menteeUid') === uid && account.get('selection.matchId') === matchId
+        && account.get('selection.mentorKey') === parityMentorKey, 'The canonical assignment does not reconcile.');
+      const [match, mentor] = await tx.getAll(db.doc(`matches/${matchId}`), db.doc(`users/${mentorUid}`));
+      requireState(mentor.get('role') === 'mentor' && mentor.get('mentorKey') === parityMentorKey
+        && match.get('decision') === 'selected' && match.get('menteeUid') === uid
+        && match.get('mentorUid') === mentorUid && match.get('mentorKey') === parityMentorKey
+        && isApprovedProfile(legacy.data(), assignment.data()) && legacy.get('approvedAt') instanceof Timestamp,
+      'Approved legacy profile or exact canonical match is missing or inconsistent.');
+      result.parity = { mentorKey: parityMentorKey, matchId, legacyVersion: legacy.updateTime,
+        assignmentVersion: assignment.updateTime, matchVersion: match.updateTime, mentorVersion: mentor.updateTime };
+      for (const field of fields) {
+        const workbookValue = text(row[workbookField(subject, field)]);
+        const legacyValue = text(legacy.get(field));
+        if (!legacyValue || legacyValue !== workbookValue) {
+          result.holds.push({ field, reason: 'Approved legacy text and verified workbook value do not agree.' });
+        } else if (Object.hasOwn(result.additions, field) && profile.get(field) !== undefined) {
+          result.holds.push({ field, reason: 'Canonical field exists. Shared-profile backfill fills absent fields only.' });
+        }
+      }
+    }
     const preview = { target, operatorUid, operatorVersion: operator.updateTime, workbookHash: workbook.workbookHash,
       policy: 'approved-v2-profile-visibility', profiles };
     const hash = digest(JSON.stringify(preview));
@@ -171,7 +211,7 @@ export async function enrichCanonicalProfile({
   }, confirmation === undefined ? { readOnly: true } : undefined);
 }
 
-export async function publishAssignmentProfile({ db, auth, mentorKey, operatorUid, subject, fields, consentRef, confirmation, workbook, target }) {
+export async function publishAssignmentProfile({ db, auth, mentorKey, operatorUid, subject, fields, consentRef, confirmation, workbook, target, disclosureOnly = false }) {
   requireState(keyPattern.test(mentorKey ?? '') && keyPattern.test(operatorUid ?? '')
     && ['mentor', 'mentee'].includes(subject), 'Supply an assignment key, operator UID and profile subject.');
   const available = new Set(['email', 'phone', 'summaryEn', 'summaryHe',
@@ -180,7 +220,13 @@ export async function publishAssignmentProfile({ db, auth, mentorKey, operatorUi
   const requested = [...new Set(fields)].sort();
   requireState(requested.every(field => available.has(field)), 'An approved field name is unsupported.');
   const restricted = ['email', 'phone', 'matchReasonsEn', 'matchReasonsHe'];
+  const interestFields = subject === 'mentee' ? ['sharedInterestsEn', 'sharedInterestsHe'] : [];
+  const disclosureFields = [...restricted, ...interestFields];
   const workbookContact = workbook !== undefined;
+  if (disclosureOnly) {
+    requireState(!workbookContact && requested.length && requested.every(field => interestFields.includes(field)),
+      'Disclosure-only publication requires mentee subject and localized shared interests.');
+  }
   if (workbookContact) {
     requireState(!workbook.errors.length && requested.length && requested.every(field => ['email', 'phone'].includes(field)),
       'Workbook assignment publication requires a valid workbook and email or phone fields.');
@@ -219,6 +265,67 @@ export async function publishAssignmentProfile({ db, auth, mentorKey, operatorUi
       && match.get('decision') === 'selected' && match.get('mentorUid') === mentorUid
       && user.get('role') === subject, 'The selected match or profile role does not reconcile.');
 
+    const current = priorDisclosure?.data();
+    const sameDisclosure = current?.matchId === matchId
+      && current.assignedAt instanceof Timestamp && current.assignedAt.isEqual(assignment.assignedAt);
+    if (sameDisclosure) {
+      requireState(current.approvedAt instanceof Timestamp
+        && Object.keys(current).every(field => ['assignedAt', 'matchId', 'approvedAt', ...disclosureFields].includes(field)),
+      'Existing disclosure has an unsupported shape. Reconcile it before publication.');
+    }
+
+    if (disclosureOnly) {
+      requireState(disclosureRef && profile.get('uid') === uid, 'A verified canonical profile and exact assignment are required.');
+      requireState(!priorDisclosure?.exists || sameDisclosure,
+        'Existing disclosure belongs to a different assignment instance. Preserve it for review.');
+      const legacyProfile = existing.data();
+      const legacyCurrent = legacyProfile?.menteeUid === assignment.menteeUid
+        && legacyProfile.assignedAt instanceof Timestamp && legacyProfile.assignedAt.isEqual(assignment.assignedAt);
+      // Creating the first disclosure shadows the legacy contact and reasons.
+      // Hold ambiguous evidence rather than dropping it or republishing it.
+      const details = {};
+      if (sameDisclosure) {
+        for (const field of disclosureFields) if (current[field] !== undefined) details[field] = current[field];
+      } else if (legacyCurrent && [...restricted, 'matchReasons'].some(field => legacyProfile[field] !== undefined)) {
+        requireState(legacyProfile.approvedAt instanceof Timestamp && isApprovedProfile(legacyProfile, assignment),
+          'Current legacy contact or reasons need reconciliation before publication.');
+        for (const field of restricted) {
+          const value = legacyProfile[field] ?? (field.startsWith('matchReasons') ? legacyProfile.matchReasons : undefined);
+          if (value !== undefined) details[field] = value;
+        }
+      }
+      const areas = match.get('matchedAreas');
+      for (const field of requested) {
+        const language = field.slice(-2).toLowerCase();
+        const value = text(Array.isArray(areas) ? areas : areas?.[language]);
+        requireState(value && value.length <= 2000, 'Approved match areas are missing or exceed the disclosure limit.');
+        requireState(details[field] === undefined || details[field] === value,
+          'Existing approved shared interests differ. Reconcile before publication.');
+        details[field] = value;
+      }
+      if (legacyCurrent) {
+        for (const field of interestFields) {
+          const value = text(legacyProfile[field] ?? legacyProfile.sharedInterests);
+          requireState(!value || details[field] === value, 'Current legacy shared interests need reconciliation before publication.');
+        }
+      }
+      const preview = { target, path: disclosureRef.path, operatorUid, consentRef: consentRef.trim(), mentorKey,
+        subject, uid, recipientUid, matchId, assignedAt: assignment.assignedAt, fields: requested, details,
+        assignmentVersion: assignmentDoc.updateTime, matchVersion: match.updateTime,
+        legacyVersion: existing.updateTime, disclosureVersion: priorDisclosure?.updateTime };
+      const hash = digest(JSON.stringify(preview));
+      if (confirmation === undefined) return { hash, preview };
+      requireState(confirmation === hash, 'Approval hash differs. Review a fresh disclosure preview.');
+      if (sameDisclosure) {
+        const additions = Object.fromEntries(requested.filter(field => current[field] === undefined)
+          .map(field => [field, details[field]]));
+        if (Object.keys(additions).length) tx.update(disclosureRef, additions);
+      } else {
+        tx.create(disclosureRef, { assignedAt: assignment.assignedAt, matchId, approvedAt: FieldValue.serverTimestamp(), ...details });
+      }
+      return { hash, published: true, path: disclosureRef.path };
+    }
+
     if (workbookContact) {
       const [account, recipientRole] = await Promise.all([
         auth.getUser(uid), tx.get(db.doc(`users/${recipientUid}`))
@@ -233,18 +340,13 @@ export async function publishAssignmentProfile({ db, auth, mentorKey, operatorUi
         && intake.get('uid') === uid && intake.get('role') === subject
         && intake.get('v2.workbookHash') === workbook.workbookHash && intake.get('v2.row') === row.row,
       'The contact source or exact assignment does not reconcile with the workbook and Auth.');
-      const current = priorDisclosure?.data();
-      const sameDisclosure = current?.matchId === matchId
-        && current.assignedAt instanceof Timestamp && current.assignedAt.isEqual(assignment.assignedAt);
-      if (sameDisclosure) {
-        requireState(current.approvedAt instanceof Timestamp
-          && Object.keys(current).every(field => ['assignedAt', 'matchId', 'approvedAt', ...restricted].includes(field)),
-        'Existing disclosure has an unsupported shape. Reconcile it before publication.');
-      }
       const legacyProfile = existing.data();
       const approvedLegacy = isApprovedProfile(legacyProfile, assignment)
         && legacyProfile.approvedAt instanceof Timestamp ? legacyProfile : {};
       const details = {};
+      if (sameDisclosure) for (const field of interestFields) {
+        if (current[field] !== undefined) details[field] = current[field];
+      }
       // A new disclosure shadows the legacy contact and reason fallback. Carry
       // forward only the already approved, current recipient's restricted data.
       for (const key of restricted) {
@@ -317,6 +419,9 @@ export async function publishAssignmentProfile({ db, auth, mentorKey, operatorUi
     for (const key of restricted) {
       if (projection[key] !== undefined) disclosure[key] = projection[key];
     }
+    if (sameDisclosure) for (const field of interestFields) {
+      if (current[field] !== undefined) disclosure[field] = current[field];
+    }
     const preview = { mentorKey, matchId, subject, operatorUid, consentRef: consentRef?.trim() ?? '',
       fields: requested, projection, previousVersion: existing.updateTime ?? null,
       disclosureVersion: priorDisclosure?.updateTime ?? null };
@@ -334,16 +439,21 @@ async function main() {
   const { values } = parseArgs({ options: {
     live: { type: 'boolean' }, emulator: { type: 'boolean' }, 'mentor-key': { type: 'string' },
     operator: { type: 'string' }, subject: { type: 'string' }, fields: { type: 'string' },
-    'consent-ref': { type: 'string' }, 'canonical-profile': { type: 'boolean' }, confirm: { type: 'string' },
-    uid: { type: 'string' }, workbook: { type: 'string' }, bulk: { type: 'boolean' }
+    'consent-ref': { type: 'string' }, 'canonical-profile': { type: 'boolean' }, 'disclosure-only': { type: 'boolean' }, confirm: { type: 'string' },
+    uid: { type: 'string' }, workbook: { type: 'string' }, bulk: { type: 'boolean' },
+    'parity-mentor-key': { type: 'string' }
   } });
   requireState(Boolean(values.live) !== Boolean(values.emulator), 'Choose --live or --emulator.');
   const canonicalMode = values['canonical-profile'] || values.uid !== undefined || values.bulk;
+  requireState(values['parity-mentor-key'] === undefined || (canonicalMode && !values.bulk),
+    '--parity-mentor-key requires single-UID canonical enrichment.');
   requireState(canonicalMode
-    ? values.workbook && !values['mentor-key'] && !values['consent-ref']
+    ? values.workbook && !values['mentor-key'] && !values['consent-ref'] && !values['disclosure-only']
       && (values.bulk ? !values.uid && !values.subject && !values.fields : values.uid && values.subject && values.fields)
     : values['mentor-key'] && (!values.workbook || !values['consent-ref']),
   'Use --workbook with --bulk or --uid for canonical enrichment, or with --mentor-key for verified contact.');
+  requireState(!values.live || canonicalMode,
+    'Historical assignment publication is emulator-only. Use canonical profile import or the V3 match-view migration.');
   const { app, target } = initializeScriptFirebase({ live: values.live, requireFirestore: true, demoProject: 'demo-mentor-import' });
   try {
     const common = { db: getFirestore(app), auth: getAuth(app), operatorUid: values.operator,
@@ -351,9 +461,9 @@ async function main() {
       confirmation: values.confirm };
     const result = canonicalMode
       ? await enrichCanonicalProfile({ ...common, target, uid: values.uid,
-        workbook: loadV2Workbook(values.workbook), bulk: values.bulk })
+        workbook: loadV2Workbook(values.workbook), bulk: values.bulk, parityMentorKey: values['parity-mentor-key'] })
       : await publishAssignmentProfile({ ...common, target, mentorKey: values['mentor-key'], consentRef: values['consent-ref'],
-        workbook: values.workbook ? loadV2Workbook(values.workbook) : undefined });
+        workbook: values.workbook ? loadV2Workbook(values.workbook) : undefined, disclosureOnly: values['disclosure-only'] });
     if (result.held) process.exitCode = 2;
     console.log(JSON.stringify(result, null, 2));
   } finally {

@@ -107,9 +107,13 @@ export class MatchesComponent {
         && (!assignment?.mentorUid || !match.mentorUid || assignment.mentorUid === match.mentorUid));
       const selectedMatch = matchId ? eligible.find(match => match.id === matchId)
         : eligible.find(match => match.decision === 'selected') ?? eligible[0];
+      const assignedMatch = assignment?.matchId && assignment.mentorUid
+        ? eligible.find(match => match.id === assignment.matchId && match.decision === 'selected'
+          && match.menteeUid === assignment.menteeUid && match.mentorUid === assignment.mentorUid)
+        : undefined;
       return {
         matches: mentorKey ? [] : matches.slice(0, 3), hasError, mentee, mentorKey, selectedMatch,
-        sharedMentor,
+        sharedMentor: assignment?.accessState === 'approved' ? sharedMentor : null, assignedMatch, legacyMatch: !assignment?.mentorUid || !assignment.matchId ? selectedMatch : undefined,
         relationshipStatus
       };
     }),

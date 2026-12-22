@@ -98,3 +98,7 @@ The browser, Firestore rules and admin service, import, password reset, and mail
 - **Firestore rules and operator tools.** Current production activation of the repository rules and execution of the import, password reset, and Gmail operator tools are unverified by the Hosting workflow. The [repository's admin maintenance notes](README.md#admin-match-and-mentor-maintenance) record a historical rules mismatch for admin match removal.
 
 The V2 relationship capabilities are tracked in the [roadmap](ROADMAP.md#v20--relationship-intelligence--proactive-support) and [backlog](BACKLOG.md#v2-features).
+
+## V3 matching candidate
+
+Added explicit assignment approval, exact audience match views, approved canonical profiles and guarded V3 import and backfill. Production rollout is pending.

@@ -1,5 +1,7 @@
 # MentorMatch system design
 
+The V3 candidate section at the end describes the current local implementation. Earlier sections retain rollout and recovery context.
+
 This is the living architecture reference for the Database Architecture & Migration initiative in [ROADMAP.md](../ROADMAP.md) and [BACKLOG.md](../BACKLOG.md). It distinguishes deployed behavior from the approved target direction. The [Database schema](DATABASE_SCHEMA.md) defines the approved final paths and access contract. Production data and rules are at the additive compatibility stage. See [Business logic](BUSINESS_LOGIC.md) for invariants and [Flows](FLOWS.md) for the migration runbook.
 
 ## Current architecture
@@ -31,4 +33,9 @@ The live audit found 49 user records, 15 mentees and 15 canonical mentee profile
 The application, rules and current trusted workflows use Auth UID in `matches.menteeUid`, `users.selection` as the selection lock, and `mentorAssignments` for active relationship evidence. Name and cohort come from `menteeProfiles`. Owner/admin account metadata and the feedback counter live on `users`. Historical mentee fields remain in place for audit and rollback. See the [metadata backfill and rollout](MIGRATION_PLAN.md#canonical-mentee-ownership-release).
 
 
-The transitional directory uses canonical profile names and retains the existing admin-only directory email. Invitation authorization and dispatch use the canonical mentor UID, role, key and email. Admin client access to mentor user documents remains denied. The V2 importer is the trusted provisioning path.
+The directory uses canonical profile names and admin-only reads of mentor user records for account email. Admins receive the whole mentor user document under the approved role policy. Participants still use the assignment disclosure boundary for counterpart contact. Invitation authorization and dispatch use the canonical mentor UID, role, key and email. The V2 importer is the trusted provisioning path.
+
+
+## V3 matching candidate
+
+Import provisions identities and safe recommendation snapshots. Participant detail views are exact Firestore documents with independent access rules. The mentee sees their recommendation and its reasons before selection. An administrator explicitly approves the exact selected pair before either participant can see their counterpart's canonical profile. The mentor gets only the approved assignment's mentor view. Revocation, clearing or changing the assignment instance closes counterpart access. Invitation delivery and connection evidence are independent of access approval. No composite indexes are needed for the existing owner query or the exact detail gets.

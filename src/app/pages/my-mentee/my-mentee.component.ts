@@ -133,14 +133,14 @@ export class MyMenteeComponent implements OnInit {
             this.resetProfile('loading');
             return;
           }
-          if (this.assignment && matchesAssignment(data, this.assignment)
+          if (data?.['accessState'] === 'approved' && this.assignment && matchesAssignment(data, this.assignment)
             && data?.['matchId'] === this.assignment.matchId) return;
 
           this.resetProfile('empty');
-          if (typeof data?.['menteeUid'] !== 'string' || !(data['assignedAt'] instanceof Timestamp)
+          if (data?.['accessState'] !== 'approved' || typeof data?.['menteeUid'] !== 'string' || !(data['assignedAt'] instanceof Timestamp)
             || (data['mentorUid'] !== undefined && data['mentorUid'] !== uid)) return;
 
-          const assignment = { menteeUid: data['menteeUid'], assignedAt: data['assignedAt'], mentorUid: uid,
+          const assignment = { accessState: 'approved' as const, menteeUid: data['menteeUid'], assignedAt: data['assignedAt'], mentorUid: uid,
             matchId: typeof data['matchId'] === 'string' ? data['matchId'] : undefined };
           this.assignment = assignment;
           this.watchSharedProfile(uid, mentorKey, assignment);

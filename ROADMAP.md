@@ -84,3 +84,7 @@ secure password setup, and duplicate-send and reconciliation safeguards.
 - Prefer Firebase free-tier compatibility. Assess read and write volume, storage, and background delivery needs before committing to an implementation.
 
 See the [backlog](BACKLOG.md) for acceptance criteria, dependencies, relationship sensors, and decisions awaiting approval.
+
+### V3 assignment approval
+
+The local V3 candidate separates recommendation snapshots, audience-specific match details and approved profile access. Production rollout is pending reconciliation and verification. [V3 migration](docs/MIGRATION_PLAN.md#v3-cutover)

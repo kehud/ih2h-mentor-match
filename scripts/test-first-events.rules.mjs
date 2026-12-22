@@ -98,10 +98,13 @@ for (const actor of ['admin', 'mentee']) {
     await assertSucceeds(select(db, {}));
     const repeat = (await getDoc(ref)).data();
     assert.ok(repeat.firstSelectionAt.isEqual(first.firstSelectionAt));
-    const legacy = await getDoc(doc(db, 'mentees/mentee'));
-    assert.equal(legacy.get('cohort'), 'Pilot');
-    assert.equal(legacy.get('selectedMatchId'), 'historical-match');
-    assert.equal(legacy.get('selectedMentorKey'), 'historical-mentor');
+    await assertFails(getDoc(doc(db, 'mentees/mentee')));
+    await environment.withSecurityRulesDisabled(async context => {
+      const legacy = await getDoc(doc(context.firestore(), 'mentees/mentee'));
+      assert.equal(legacy.get('cohort'), 'Pilot');
+      assert.equal(legacy.get('selectedMatchId'), 'historical-match');
+      assert.equal(legacy.get('selectedMentorKey'), 'historical-mentor');
+    });
     assert.ok(repeat.createdAt.isEqual(historical));
   });
 }

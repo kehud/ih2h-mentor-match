@@ -1,5 +1,7 @@
 # Business logic
 
+The V3 candidate section at the end describes the current local implementation. Earlier sections retain rollout and recovery context.
+
 See [System design](SYSTEM_DESIGN.md), [Database schema and Excel V2](DATABASE_SCHEMA.md), and [Flows](FLOWS.md).
 
 ## Identity and disclosure
@@ -34,3 +36,8 @@ Use `matches.menteeUid` to establish ownership. The user’s selection lock, sel
 
 
 Mentor invitations require a trusted, provisioned Auth UID before approval. The approval rules check the assignment UID, mentor role and key, canonical recipient email and current selection. The worker verifies the matching Auth account and exact selected match before sending. Missing or conflicting identities are held for reconciliation. Dispatch does not provision accounts.
+
+
+## V3 approval boundary
+
+Selection reserves the mentor and records the existing atomic lock. It leaves profile access pending. An admin grants or revokes access independently of invitation approval and delivery. Firestore binds approval to both UIDs, match ID and assignment timestamp, and rechecks the selected match. Invitation recipients and resend evidence still use the existing verified recipient and delivery workflow. Existing invitation receipts do not automatically grant V3 access.

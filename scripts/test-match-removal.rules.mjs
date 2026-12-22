@@ -35,13 +35,13 @@ beforeEach(async () => {
   await seed('mentees/mentee-a', { email: 'a@example.test' });
   await seed('matches/match-a', matchData);
   await seed('matches/match-b', { ...matchData, menteeUid: 'mentee-b' });
-  await seed('adminMentors/mentor-a', { mentorFullName: 'Mentor A' });
+  await seed('users/mentor-uid', { role: 'mentor', mentorKey: 'mentor-a', email: 'mentor-a@example.test' });
 });
 
 for (const decision of ['pending', 'liked', 'passed']) {
   test(`admin can remove a ${decision} match without changing other records`, async () => {
     await seed('matches/match-a', { ...matchData, decision });
-    const paths = ['matches/match-b', 'adminMentors/mentor-a', 'mentees/mentee-a'];
+    const paths = ['matches/match-b', 'users/mentor-uid', 'users/mentee-a'];
     const before = await Promise.all(paths.map(path => getDoc(doc(admin, path)).then(snapshot => snapshot.data())));
     await assertSucceeds(deleteDoc(doc(admin, 'matches/match-a')));
     assert.equal((await getDoc(doc(admin, 'matches/match-a'))).exists(), false);
@@ -107,7 +107,7 @@ test('transaction deletes only its match', async () => {
     const ref = doc(admin, 'matches/match-a');
     await Promise.all([
       transaction.get(ref),
-      transaction.get(doc(admin, 'mentees/mentee-a')),
+      transaction.get(doc(admin, 'users/mentee-a')),
       transaction.get(doc(admin, 'mentorAssignments/mentor-a'))
     ]);
     transaction.delete(ref);

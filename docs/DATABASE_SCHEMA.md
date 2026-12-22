@@ -1,5 +1,7 @@
 # Database schema and Excel V2 contract
 
+The V3 candidate section at the end describes the current local implementation. Earlier sections retain rollout and recovery context.
+
 See [System design](SYSTEM_DESIGN.md), [Business logic](BUSINESS_LOGIC.md), and [Flows](FLOWS.md).
 
 ## Current Firestore ownership and access
@@ -10,8 +12,8 @@ Production runs the additive compatibility schema. UID-based role profiles, priv
 | --- | --- | --- |
 | Firebase Auth | UID, account email, credentials, providers and token state | Auth owns identities and credentials. The admin tooling must preserve existing accounts and passwords. |
 | `users/{uid}` | Role, email copy, optional mentor key, operator permission, login and portal events | Own-record reads, limited admin lists, and allowlisted self-timestamp writes. Trusted tools manage role and permission. |
-| `mentees/{uid}` | Account profile, cohort, feedback count, and existing selection pointers | Owner and admin reads. Selection and feedback writes follow existing transaction and rules checks. |
-| `adminMentors/{mentorKey}`, `mentorBindings/{mentorKey}` | Private directory and reverse Auth UID binding | Directory reads are admin-only. Binding is rule-internal. Trusted import or provisioning writes both. |
+| `mentees/{uid}` | Historical account profile, cohort, feedback count, and selection pointers | Retained for archive and retirement verification. Current client rules grant no access. |
+| `adminMentors/{mentorKey}`, `mentorBindings/{mentorKey}` | Historical directory and reverse Auth UID binding | Retained for migration, audit and recovery. Current client rules grant neither collection access. |
 | `matches/{matchId}` | Mentee UID, mentor key, rank, score, decision, generation timestamp, localized mentor snapshot, reasons and areas | Owner and admin reads. Trusted importer writes recommendations. Rules constrain selection, feedback, and eligible admin removal. |
 | `mentorAssignments/{mentorKey}` | Current owner, assignment timestamp, private-job pointer, delivery summary and verified portal access marker | Participants can read only what rules permit for their assignment. Admins can list. Cross-document rules constrain writes. |
 | `mentorSharedProfiles/{mentorKey}` | Approved fields for the exact assignment identity and timestamp | Bound mentor reads the approved snapshot for the current assignment. Operator can queue a name-only projection under the current workflow. |
@@ -115,4 +117,14 @@ Source workbook `~/Downloads/cohort_t_matches_v2.xlsx`. Header names and order b
 
 ### Transitional mentor directory and invitation gate
 
-The admin dashboard uses exact `mentorProfiles/{mentorUid}` reads for display names, resolving the UID from existing matches and assignments. The existing admin-only `adminMentors/{mentorKey}.mentorEmail` supplies the display address and the candidate recipient for approval. Rules validate that candidate against `users/{mentorUid}.email`, the mentor role and the assignment key without exposing the user document. Keep `mentorBindings` and existing directory records for historical migration and recovery. New V2 directory entries contain only the existing display-email field.
+The admin dashboard reads mentor email from `users/{mentorUid}.email` and display names from exact `mentorProfiles/{mentorUid}` reads. Admins can read complete mentor user documents under the same role-based policy used for mentees. Participants can read their own user document. Counterpart contact still requires the existing assignment-scoped disclosure. Invitation rules validate the recipient against the mentor user and the assignment key. V2 import provisions canonical mentor records. Preserve old directory and binding records for compatibility and recovery.
+
+
+## V3 candidate access and storage
+
+- `matches/{matchId}` stores the pair, ranking, score, timestamp, decision and safe recommendation snapshot. New directional details are stored only at `matches/{matchId}/menteeView/details` or `mentorView/details`, with optional localized string arrays `reasonsEn`, `reasonsHe`, `matchedAreasEn` and `matchedAreasHe`.
+- `mentorAssignments/{mentorKey}` retains existing identity and delivery fields. V3 adds `accessState` (`approved` or `revoked`), `accessChangedAt`, `accessChangedBy`, and `accessFor` containing `menteeUid`, `mentorUid`, `matchId` and exact `assignedAt`. Absence is pending. Approval is bound to that exact assignment.
+- `menteeProfiles` and `mentorProfiles` include approved person-level `email` and `phone`. An assigned counterpart can read the full allowlisted document only after approval. Recommendation lookups grant zero full-profile access. Historical recipient disclosures can still supply pair-specific contact.
+- Raw intake stays trusted-only. Legacy profile and recommendation-lookup documents remain historical data. Match root legacy fields remain during the transition and new V3 imports never put directional content there.
+
+The [Excel V3 contract](EXCEL_V3.md) supersedes the historical V2 worksheet contract for production imports.

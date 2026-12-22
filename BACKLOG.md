@@ -83,3 +83,5 @@ All sensors are in **Discovery** under `T-005`. Priority, metric definition, mea
 | S-011 | RLTV | TBD | Require an approved, reproducible specification and validation before instrumenting or reporting RLTV. | Name expansion, purpose, unit, formula, inputs, and appropriate use are TBD. |
 
 The transitional mentor directory and invitation gate are implemented locally. Pending tasks include emulator verification, the read-only assignment audit, hold reconciliation, and coordinated rollout. [Rollout procedure](docs/FLOWS.md#transitional-mentor-directory-rollout)
+
+The V3 matching candidate is local. Pending release checks include workbook validation, live data parity under a write pause, explicit approval of retained assignments and rollout reconciliation. [V3 migration](docs/MIGRATION_PLAN.md#v3-cutover)

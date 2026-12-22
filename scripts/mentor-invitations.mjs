@@ -9,7 +9,7 @@ import { initializeScriptFirebase, mentorIdentityCompatible, privatePath } from 
 import { createGmailTransport } from './email/gmail.mjs';
 import { encodeMessage, mailbox } from './email/message.mjs';
 import { createSetupLinkGenerator } from './email/password-setup-link.mjs';
-import { isApprovedProfile } from './approved-profile.mjs';
+import { canonicalInvitationName } from './approved-profile.mjs';
 import { mentorInvitation } from './email/mentor-invitation.mjs';
 
 const leaseMs = 10 * 60 * 1000;
@@ -63,12 +63,15 @@ async function loadContext(db, tx, ref) {
   const key = job.mentorKey;
   const assignment = db.collection('mentorAssignments').doc(key);
   const [a, mentee, profile, operator] = await tx.getAll(
-    assignment, db.collection('users').doc(job.menteeUid), db.collection('mentorSharedProfiles').doc(key),
+    assignment, db.collection('users').doc(job.menteeUid), db.collection('menteeProfiles').doc(job.menteeUid),
     db.collection('users').doc(job.approvedBy)
   );
   requireState(operator.get('role') === 'admin' && operator.get('canApproveInvitations') === true,
     'Approving operator is no longer authorized.');
-  requireState(matchesAssignment(a.data(), job) && a.get('invitationId') === ref.id
+  const access = a.get('accessFor');
+  requireState(access && matchesAssignment(access, job) && access.matchId === a.get('matchId')
+    && access.mentorUid === a.get('mentorUid'), 'Assignment approval is missing or stale.');
+  requireState(matchesAssignment(a.data(), job) && a.get('accessState') === 'approved' && a.get('invitationId') === ref.id
     && mentee.get('role') === 'mentee' && mentee.get('selection.mentorKey') === key
     && typeof mentee.get('selection.matchId') === 'string'
     && (a.get('matchId') ?? mentee.get('selection.matchId')) === mentee.get('selection.matchId'), 'Assignment or selection changed.');
@@ -80,8 +83,8 @@ async function loadContext(db, tx, ref) {
       && previous.mentorKey === key && mailbox(previous.recipient) === mailbox(job.recipient),
       'Resend must refer to a successful invitation for this assignment and recipient.');
   }
-  const shared = profile.data();
-  requireState(isApprovedProfile(shared, a.data()), 'Approved shared profile is missing or stale.');
+  const menteeDisplayName = canonicalInvitationName(profile.data(), job.menteeUid);
+  requireState(menteeDisplayName, 'Canonical shareable mentee name is missing or invalid.');
   const mentorUid = a.get('mentorUid');
   const matchId = a.get('matchId');
   requireState(typeof mentorUid === 'string' && mentorUid && typeof matchId === 'string' && matchId,
@@ -96,7 +99,7 @@ async function loadContext(db, tx, ref) {
   return {
     job, assignment, mentorUid,
     mentorFirstName: typeof mentorName === 'string' ? mentorName.trim().split(/\s+/, 1)[0] : undefined,
-    menteeDisplayName: shared.displayName
+    menteeDisplayName
   };
 }
 

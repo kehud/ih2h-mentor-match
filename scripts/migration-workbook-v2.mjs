@@ -18,7 +18,13 @@ const schemas = {
     'mentorReasonsEn', 'mentorReasonsHe', 'matchedAreasEn', 'matchedAreasHe', 'generatedAt'
   ]
 };
+const v3Matches = [
+  'menteeEmail', 'mentorEmail', 'rank', 'matchScore', 'menteeReasonsEn', 'menteeReasonsHe',
+  'mentorReasonsEn', 'mentorReasonsHe', 'menteeMatchedAreasEn', 'menteeMatchedAreasHe',
+  'mentorMatchedAreasEn', 'mentorMatchedAreasHe', 'generatedAt'
+];
 const blank = value => value == null || (typeof value === 'string' && !value.trim());
+const looksLikeContact = value => /[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\+?\d[ .()-]?){9,}/.test(value);
 const isArrayField = name => /(?:Interests|Hobbies|Languages|Reasons|Areas)(?:En|He)?$/.test(name);
 
 function parseCell(name, cell, date1904, required) {
@@ -68,7 +74,8 @@ export function readMigrationWorkbook(bytes) {
   if (workbook.SheetNames.length !== 3 || workbook.SheetNames.some(name => !Object.hasOwn(schemas, name))) {
     errors.push('Expected exactly the Mentees, Mentors, and Matches sheets.');
   }
-  for (const [sheetName, fields] of Object.entries(schemas)) {
+  const v3 = workbook.Sheets.Matches?.I1?.v === 'menteeMatchedAreasEn';
+  for (const [sheetName, fields] of Object.entries(v3 ? { ...schemas, Matches: v3Matches } : schemas)) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
     const populated = new Set();
@@ -87,9 +94,13 @@ export function readMigrationWorkbook(bytes) {
       let valid = true;
       for (const [c, name] of fields.entries()) {
         const required = name.endsWith('Email') || (sheetName === 'Matches'
-          && !name.startsWith('mentorReasons'));
+          && (v3 || !name.startsWith('mentorReasons')));
         try {
           const value = parseCell(name, sheet[XLSX.utils.encode_cell({ r, c })], date1904, required);
+          if (v3 && ((sheetName === 'Matches' && Array.isArray(value) && value.some(looksLikeContact))
+              || (sheetName === 'Mentors' && name === 'mentorName' && value && looksLikeContact(value)))) {
+            throw new Error(`${name} contains contact information outside a profile contact field`);
+          }
           if (value !== undefined) row[name] = value;
         } catch (error) {
           valid = false;
@@ -121,7 +132,7 @@ export function readMigrationWorkbook(bytes) {
       errors.push(`Matches row ${row.row}: missing participant on the corresponding profile sheet`);
     }
   }
-  return { rows, dateSystem: date1904 ? 1904 : 1900, errors };
+  return { version: v3 ? 3 : 2, rows, dateSystem: date1904 ? 1904 : 1900, errors };
 }
 
 export function loadV2Workbook(file) {

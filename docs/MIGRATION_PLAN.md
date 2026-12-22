@@ -100,3 +100,39 @@ The canonical profile and invitation cutover was reported deployed on 9 December
 3. With Auth and data writers still paused, run `node scripts/migration-mentee-metadata.mjs --live --confirm <preview-sha256>`. The transaction rereads source and target, copies only missing approved metadata and preserves the Firestore value types. The preview hash is pinned to the target, identities and staged document versions. Run the dry run again and require zero pending fields and zero holds.
 4. Release Hosting and final rules together under the existing write-pause procedure. Coordinate refresh of old sessions before permitting writes, since the old client writes legacy pointers and the new rules reject those operations. Verify match ownership and denied cross-user access, passed recommendation visibility, feedback cap, atomic selection and admin clear, and assigned access revocation with approved test accounts. Resume only the canonical invitation worker after reconciling pending work.
 5. Keep the backup and legacy fields. A rollback before canonical writes can restore the previous client/rules. If canonical writes occurred, pause writers again and reconcile the lock, assignment, match, feedback and first-event state against the backup before reopening traffic on the previous client/rules. Preserve invitation history and never replay delivery during rollback.
+
+## V3 cutover
+
+The production data migration was verified by the operator. Continue at the rules and Hosting handoff for this release. The migration steps are retained for recovery context.
+
+Run the V3 workbook and match-view verification in an emulator. Inspect the current production inventory only after separate authorization, pause imports, client writes, approvals and the invitation worker, and take a fresh backup.
+
+```sh
+node scripts/migration-recovery.mjs --live --backup
+node scripts/migrate-match-views-v3.mjs --live --dry-run --backup "$BACKUP"
+```
+
+The preview copies missing mentee reasons and areas from the existing root. It checks keyed private mentor reasons and compares disclosures and projections independently when both are approved for the exact assignment. It checks existing audience detail documents for unexpected fields, invalid arrays and contact-like text even when no historical source exists. Resolve any directional mismatch with the content owner and preserve the original evidence. Review contact consent independently. Pair-specific contact stays in recipient disclosures. Do not infer assignment approval from delivery or selection. Reconcile legacy data and profile coverage before the access change. Distinguish pending explicit approval and standing retirement holds from missing or conflicting data. Keep historical projections and invitation receipts.
+
+After separate approval, use the identical backup and the confirmed hash with `--live --confirm "$PREVIEW_SHA256" --backup "$BACKUP" --writers-paused`. Repeat the preview with a fresh post-backfill backup to verify zero missing views and review any holds. The migration adds only absent view fields and the ten authorized fields on the reviewed canonical mentee profile. The profile backfill requires the exact selected assignment, matching profile and intake UIDs, historical approval evidence, and identical projection and stored intake text. Existing values and source records remain untouched. Reconciliation requires an empty `profileFieldsToFill` list as well as zero views to fill. It leaves root matches, Auth, approvals, selections, assignments and receipts intact. No historical field or collection is deleted.
+
+Keep automatic Hosting deployment, trusted writers and dispatch paused. Deploy the V3 read-only rules before Hosting so V3 view reads already enforce final authorization and client writes remain disabled. Run from the repository root.
+
+```sh
+npm run build
+HANDOFF_DIR=$(mktemp -d "$PWD/.v3-handoff.XXXXXX")
+node scripts/v3-read-only-rules.mjs > "$HANDOFF_DIR/firestore.rules"
+printf '%s\n' '{"firestore":{"rules":"firestore.rules"}}' > "$HANDOFF_DIR/firebase.json"
+firebase deploy --config "$HANDOFF_DIR/firebase.json" --only firestore:rules --project mentor-mentee-mvp
+node scripts/v3-read-only-rules.mjs --verify-live
+firebase deploy --only hosting --project mentor-mentee-mvp
+```
+
+Verify the hosted read journeys before reopening client writes. Keep the worker offline.
+
+```sh
+firebase deploy --only firestore:rules --project mentor-mentee-mvp
+node scripts/v3-read-only-rules.mjs --verify-final
+```
+
+Approve verified assignments explicitly. Verify pre-approval denial, both approved views, direct cross-user denial, contact privacy and revocation. Resume only one worker when ancestry and dispatch are reconciled. For rollback, pause writers again and restore the coordinated prior client, rules and worker revisions. Reconcile newer writes and approvals before reopening. Keep the added views, original data and receipts, and preserve any newly published contacts behind safe rules. Do not restore recommendation-based full-profile access while canonical profiles contain contact.

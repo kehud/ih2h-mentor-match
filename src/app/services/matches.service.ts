@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { Auth } from '@angular/fire/auth';
 import { Firestore } from '@angular/fire/firestore';
-import { Observable } from 'rxjs';
+import { Observable, distinctUntilChanged, from, switchMap } from 'rxjs';
 
 import { FirebaseError } from 'firebase/app';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -19,7 +19,7 @@ import {
   where
 } from 'firebase/firestore';
 
-import { Match, matchBelongsTo } from '../models/match.model';
+import { Match, matchBelongsTo, matchDetails } from '../models/match.model';
 import type { MentorAssignment } from '../models/admin.model';
 
 type AssignmentAvailability = Pick<MentorAssignment, 'menteeUid' | 'mentorUid'>;
@@ -159,7 +159,17 @@ export class MatchesService {
         unsubscribeAssignments.clear();
         unsubscribeAuth();
       };
-    });
+    }).pipe(
+      distinctUntilChanged((previous, current) => previous.length === current.length
+        && previous.every((match, index) => match === current[index])),
+      switchMap(matches => from(Promise.all(matches
+        .filter((match, index) => index < 3 || match.decision === 'selected')
+        .map(async match => {
+          if (!match.id) return match;
+          const snapshot = await getDocFromServer(doc(this.db, 'matches', match.id, 'menteeView', 'details'));
+          return snapshot.exists() ? { ...match, ...matchDetails(snapshot.data()) } : match;
+        }))))
+    );
   }
 
   async selectMentor(match: Match): Promise<void> {

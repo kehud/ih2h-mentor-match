@@ -77,11 +77,11 @@ export class MenteeService {
         shareReplay({ bufferSize: 1, refCount: true })
       );
       const approved$ = assignment$.pipe(
-        map(({ assignment }) => assignment),
-        distinctUntilChanged((a, b) => a?.id === b?.id && a?.mentorUid === b?.mentorUid && a?.matchId === b?.matchId
+        map(({ assignment, assignmentState }) => assignmentState === 'assigned' ? assignment : null),
+        distinctUntilChanged((a, b) => a?.id === b?.id && a?.mentorUid === b?.mentorUid && a?.matchId === b?.matchId && a?.accessState === b?.accessState
           && (a?.assignedAt instanceof Timestamp && b?.assignedAt instanceof Timestamp
             ? a.assignedAt.isEqual(b.assignedAt) : a?.assignedAt === b?.assignedAt)),
-        switchMap(assignment => assignment?.mentorUid
+        switchMap(assignment => assignment?.mentorUid && assignment.accessState === 'approved'
           ? watchCounterpartProfile(this.firestore, 'mentor', assignment.id, assignment).pipe(
             map(profile => ({ assignment, profile })), startWith(null))
           : of(null))
@@ -99,8 +99,8 @@ export class MenteeService {
             mentee: account ? canonicalMentee({ ...account, email: user.email ?? account.email }, canonical) : null,
             assignment,
             assignmentState,
-            sharedMentor: assignment && approved?.assignment.id === assignment.id
-              && approved.assignment.mentorUid === assignment.mentorUid && approved.assignment.matchId === assignment.matchId
+            sharedMentor: assignmentState === 'assigned' && assignment?.accessState === 'approved' && approved?.assignment.id === assignment.id
+              && approved.assignment.mentorUid === assignment.mentorUid && approved.assignment.matchId === assignment.matchId && approved.assignment.accessState === assignment.accessState
               && assignment.assignedAt instanceof Timestamp && approved.assignment.assignedAt instanceof Timestamp
               && approved.assignment.assignedAt.isEqual(assignment.assignedAt) ? approved.profile : null,
             relationshipStatus: getRelationshipStatus(assignment ?? undefined, connected)

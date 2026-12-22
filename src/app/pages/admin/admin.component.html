@@ -280,7 +280,7 @@
                         <td>{{ relationship.mentee.mentorName ?? 'Mentor unavailable' }}</td>
                         <td><bdi>{{ getCohort(relationship.mentee) ?? languageService.t('adminUnspecifiedCohort') }}</bdi></td>
                         <td><time>{{ formatDate(relationship.mentee.selectedAt) }}</time></td>
-                        <td>{{ relationship.mentee.assignedMentorKeys.includes(relationship.mentorKey) ? 'Assigned' : 'No assignment recorded' }}</td>
+                        <td>{{ relationship.accessState === 'approved' ? 'Approved' : relationship.accessState === 'revoked' ? 'Access revoked' : 'Awaiting approval' }}</td>
                         <td>
                           <span class="status">{{ relationshipStatuses[relationship.status] }}</span>
                           @if (needsInvitationFollowUp(relationship)) {
@@ -289,6 +289,11 @@
                         </td>
                         <td><time>{{ formatDate(relationship.invitedAt) }}</time></td>
                         <td>
+                          <button class="refresh-button" type="button" [disabled]="approving || isLoading"
+                            (click)="changeAssignmentAccess(relationship)">
+                            {{ relationship.accessState === 'approved' ? 'Revoke access' : 'Approve assignment' }}
+                          </button>
+                          @if (assignmentAccessError) { <p role="alert">{{ assignmentAccessError }}</p> }
                           @if (canQueueInvitation(relationship)) {
                             <button class="refresh-button" type="button" aria-haspopup="dialog" [disabled]="approving || isLoading"
                               (click)="openInvitationConfirmation(relationship); invitationDialog.showModal()">

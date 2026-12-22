@@ -183,15 +183,21 @@ describe('MatchesComponent mentor selection', () => {
 
   it('uses the assignment match over a legacy pointer and removes approved contact when it ends', fakeAsync(() => {
     mentee.next(savedProfile(1));
-    currentAssignment.next({ id: 'mentor-3', menteeUid: 'mentee-a', mentorUid: 'mentor-uid', matchId: 'match-3' });
-    sharedMentor.next({ displayName: 'Approved Mentor', email: 'approved@example.test',
+    currentAssignment.next({ id: 'mentor-3', menteeUid: 'mentee-a', mentorUid: 'mentor-uid', matchId: 'match-3', accessState: 'approved' });
+    availableMatches.next(matches.map(match => match.id === 'match-3'
+      ? { ...match, mentorUid: 'mentor-uid', decision: 'selected', matchedAreas: { en: ['Exact match area'], he: ['תחום מדויק'] } }
+      : match));
+    sharedMentor.next({ displayName: 'Approved Mentor', email: 'approved@example.test', sharedInterests: 'Legacy area',
       professionalBackgroundHe: 'רקע מקצועי מאושר' });
     render();
     expect(dashboard.querySelector('.my-mentor-card h2')?.textContent).toContain('Approved Mentor');
     expect(dashboard.querySelector('a[href="mailto:approved@example.test"]')).not.toBeNull();
+    expect(dashboard.querySelector('.mentor-connections')?.textContent).toContain('Exact match area');
+    expect(dashboard.querySelector('.mentor-connections')?.textContent).not.toContain('Legacy area');
     TestBed.inject(LanguageService).setLanguage('he');
     fixture.detectChanges();
     expect(dashboard.textContent).toContain('רקע מקצועי מאושר');
+    expect(dashboard.querySelector('.mentor-connections')?.textContent).toContain('תחום מדויק');
 
     currentAssignment.next(null);
     sharedMentor.next(null);

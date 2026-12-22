@@ -273,7 +273,7 @@ export class AdminComponent implements OnInit {
         if (mentor?.assignedMenteeUid !== mentee.id) continue;
         relationships.push({
           mentee: { ...mentee, mentorName: mentor.mentorFullName ?? null, mentorEmail: mentor.mentorEmail ?? null },
-          mentorKey: key, invitationId: mentor.invitationId,
+          mentorKey: key, accessState: mentor.accessState, invitationId: mentor.invitationId,
           invitationState: mentor.invitationState, invitedAt: mentor.invitedAt,
           firstInvitedAt: mentor.firstInvitedAt,
           invitationApprovedAt: mentor.invitationApprovedAt, invitationUpdatedAt: mentor.invitationUpdatedAt,
@@ -290,8 +290,27 @@ export class AdminComponent implements OnInit {
   }
 
   canQueueInvitation(row: AdminRelationshipRow): boolean {
-    return this.canApprove && row.status !== 'connected' && !!row.mentee.mentorEmail && row.mentee.assignedMentorKeys.includes(row.mentorKey)
+    return this.canApprove && row.accessState === 'approved' && row.status !== 'connected' && !!row.mentee.mentorEmail && row.mentee.assignedMentorKeys.includes(row.mentorKey)
       && (row.status === 'selected' || (row.invitationState === 'sent' && !!row.invitationId));
+  }
+
+  assignmentAccessError = '';
+
+  async changeAssignmentAccess(row: AdminRelationshipRow): Promise<void> {
+    const uid = this.authService.uid;
+    if (!uid || this.approving) return;
+    const state = row.accessState === 'approved' ? 'revoked' : 'approved';
+    this.assignmentAccessError = '';
+    this.approving = true;
+    try {
+      await this.adminService.setAssignmentAccess(row.mentorKey, row.mentee.id, row.mentee.selectedAt, state, uid);
+      const mentor = this.dashboard?.mentorRows.find(item => item.id === row.mentorKey);
+      if (mentor) mentor.accessState = state;
+    } catch (error) {
+      this.assignmentAccessError = error instanceof Error ? error.message : 'Assignment access could not be changed.';
+    } finally {
+      this.approving = false;
+    }
   }
 
   openInvitationConfirmation(row: AdminRelationshipRow): void {

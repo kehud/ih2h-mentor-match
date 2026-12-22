@@ -442,3 +442,7 @@ skipped unless you request a resend. A resend generates a fresh setup link
 without changing the current password. A recipient must redeem the link to
 change their password. Review failed or uncertain delivery records before
 retrying. Synthetic and dedicated-account test commands are still available.
+
+## V3 matching
+
+The [Excel V3 contract](docs/EXCEL_V3.md) gives exact worksheet headers and import commands. The [migration plan](docs/MIGRATION_PLAN.md#v3-cutover) covers the rules, admin approval, backup and coordinated rollout.

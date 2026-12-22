@@ -19,10 +19,11 @@
           @let overview = shared && (locale === 'he' ? shared.summaryHe || shared.summaryEn : shared.summaryEn || shared.summaryHe);
           @let personal = shared && sharedSection(shared, 'personalBackground', locale);
           @let background = shared && sharedSection(shared, 'professionalBackground', locale);
+          @let assignedAreas = getLocalizedArray(viewState.assignedMatch?.matchedAreas);
           @let connections = shared && sharedSection(shared, 'sharedInterests', locale);
           <article appPortalProfile headingId="selected-mentor-name"
             [label]="languageService.t('yourSelectedMentor')" [name]="name"
-            [connections]="connections ? connectionTags(connections) : mentor ? getConnectionAreas(mentor) : []" [hasDetails]="!!(reasons.length || sharedReasons || details.length)">
+            [connections]="assignedAreas.length ? assignedAreas : connections ? connectionTags(connections) : viewState.legacyMatch ? getConnectionAreas(viewState.legacyMatch) : []" [hasDetails]="!!(reasons.length || sharedReasons || details.length)">
             @if (!shared && mentor) {
               <ng-container [ngTemplateOutlet]="mentorOverview" [ngTemplateOutletContext]="{ $implicit: mentor }" />
             } @else {

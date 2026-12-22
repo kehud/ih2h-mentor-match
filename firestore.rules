@@ -131,63 +131,6 @@ service cloud.firestore {
       return value is string && value.size() <= 2000;
     }
 
-    function nameOnlyProfile(profile) {
-      return profile.keys().hasOnly(['displayName', 'menteeUid', 'assignedAt', 'approvedAt']);
-    }
-
-    function approvedProfileIdentity(profile, assignment) {
-      let uid = profile.get('mentorUid', '');
-      return assignment.assignedAt is timestamp
-             && profile.menteeUid == assignment.menteeUid
-             && profile.assignedAt == assignment.assignedAt
-             && (!('mentorUid' in profile) || (uid is string && uid == assignment.get('mentorUid', null)))
-             && profile.displayName is string && profile.displayName.size() <= 200
-             && profile.displayName.matches('.*[^[:space:]].*')
-             && (!('approvedAt' in profile) || profile.approvedAt is timestamp);
-    }
-
-    function approvedSharedProfile(profile, assignment) {
-      return approvedProfileIdentity(profile, assignment)
-             && (profile.keys().hasOnly(['displayName', 'menteeUid', 'assignedAt', 'approvedAt', 'mentorUid'])
-                 || approvedExpandedFields(profile));
-    }
-
-    function approvedExpandedFields(profile) {
-      return profile.keys().hasOnly(['menteeUid', 'assignedAt', 'approvedAt', 'displayName',
-                  'summaryEn', 'summaryHe', 'personalBackground', 'professionalBackground', 'goals',
-                  'interests', 'hobbies', 'matchReasons', 'sharedInterests', 'email', 'phone', 'mentorUid',
-                  'personalBackgroundEn', 'personalBackgroundHe', 'professionalBackgroundEn', 'professionalBackgroundHe',
-                  'goalsEn', 'goalsHe', 'interestsEn', 'interestsHe', 'hobbiesEn', 'hobbiesHe',
-                  'matchReasonsEn', 'matchReasonsHe', 'sharedInterestsEn', 'sharedInterestsHe'])
-             && allowedSharedText(profile, 'summaryEn')
-             && allowedSharedText(profile, 'summaryHe')
-             && allowedSharedText(profile, 'personalBackground')
-             && allowedSharedText(profile, 'professionalBackground')
-             && allowedSharedText(profile, 'goals')
-             && allowedSharedText(profile, 'interests')
-             && allowedSharedText(profile, 'hobbies')
-             && allowedSharedText(profile, 'matchReasons')
-             && allowedSharedText(profile, 'sharedInterests')
-             && allowedSharedText(profile, 'personalBackgroundEn')
-             && allowedSharedText(profile, 'personalBackgroundHe')
-             && allowedSharedText(profile, 'professionalBackgroundEn')
-             && allowedSharedText(profile, 'professionalBackgroundHe')
-             && allowedSharedText(profile, 'goalsEn')
-             && allowedSharedText(profile, 'goalsHe')
-             && allowedSharedText(profile, 'interestsEn')
-             && allowedSharedText(profile, 'interestsHe')
-             && allowedSharedText(profile, 'hobbiesEn')
-             && allowedSharedText(profile, 'hobbiesHe')
-             && allowedSharedText(profile, 'matchReasonsEn')
-             && allowedSharedText(profile, 'matchReasonsHe')
-             && allowedSharedText(profile, 'sharedInterestsEn')
-             && allowedSharedText(profile, 'sharedInterestsHe')
-             && (!('email' in profile) || (profile.email is string && profile.email.size() <= 254
-                 && profile.email.matches('[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}')))
-             && (!('phone' in profile) || (profile.phone is string
-                 && profile.phone.matches('[+][1-9][0-9]{7,14}')));
-    }
-
     function accountDisplayName(mentee) {
       let first = mentee.get('firstName', '');
       let last = mentee.get('lastName', '');
@@ -195,21 +138,15 @@ service cloud.firestore {
              : first == '' ? last : (last == '' ? first : first + ' ' + last);
     }
 
-    function createInvitationProfile(mentorKey) {
-      let assignmentPath = /databases/$(database)/documents/mentorAssignments/$(mentorKey);
-      let assignment = getAfter(assignmentPath).data;
-      let mentee = get(/databases/$(database)/documents/menteeProfiles/$(assignment.menteeUid)).data;
-      let profile = request.resource.data;
-      return invitationOperator() && nameOnlyProfile(profile)
-             && approvedProfileIdentity(profile, assignment)
-             && mentee.uid == assignment.menteeUid
-             && profile.displayName == accountDisplayName(mentee)
-             && !profile.displayName.matches('.*@.*')
-             && profile.approvedAt == request.time
-             && (resource == null || resource.data.get('assignedAt', null) != assignment.assignedAt
-                 || resource.data.get('menteeUid', null) != assignment.menteeUid)
-             && assignment.invitationId != get(assignmentPath).data.get('invitationId', null)
-             && assignment.invitationApprovedAt == request.time;
+    function canonicalInvitationProfile(uid) {
+      let profile = get(/databases/$(database)/documents/menteeProfiles/$(uid));
+      return profile != null && shareableRoleProfile(uid, profile.data)
+             && validInvitationName(accountDisplayName(profile.data));
+    }
+
+    function validInvitationName(name) {
+      return name is string && name.size() <= 200
+             && name.matches('.*[^[:space:]].*') && name.matches('[^@]*');
     }
 
     function samePortalAssignment(assignment) {
@@ -224,14 +161,8 @@ service cloud.firestore {
                   (samePortalAssignment(resource.data) ? resource.data.firstPortalAccessAt : request.time)
              && isBoundMentor(mentorKey)
              && currentMentorUid(resource.data)
-             && ((resource.data.get('mentorUid', null) == request.auth.uid
-                   && mentorCanReadMentee(resource.data.menteeUid)
-                   && exists(/databases/$(database)/documents/menteeProfiles/$(resource.data.menteeUid))
-                   && shareableRoleProfile(resource.data.menteeUid,
-                        get(/databases/$(database)/documents/menteeProfiles/$(resource.data.menteeUid)).data))
-                 || (exists(/databases/$(database)/documents/mentorSharedProfiles/$(mentorKey))
-                     && approvedSharedProfile(
-                          get(/databases/$(database)/documents/mentorSharedProfiles/$(mentorKey)).data, resource.data)));
+             && mentorCanReadMentee(resource.data.menteeUid)
+             && canonicalInvitationProfile(resource.data.menteeUid);
     }
 
     function invitationOperator() {
@@ -304,13 +235,14 @@ service cloud.firestore {
       let assignment = get(assignmentPath).data;
       let after = getAfter(assignmentPath).data;
       return assignment.menteeUid == uid && assignment.assignedAt == invitation.assignedAt
+             && approvedAccess(assignment)
              && after.invitationId == id && after.invitationState == 'approved'
              && !samePortalAssignment(assignment)
              && validInvitationStart(invitation, assignment)
              && invitationSelection(uid, key, assignment)
              && assignment.get('mentorUid', null) is string
              && canonicalInvitationRecipient(assignment.mentorUid, key, invitation.recipient)
-             && approvedSharedProfile(getAfter(/databases/$(database)/documents/mentorSharedProfiles/$(key)).data, assignment);
+             && canonicalInvitationProfile(uid);
     }
 
     function canonicalInvitationRecipient(uid, key, recipient) {
@@ -320,8 +252,9 @@ service cloud.firestore {
     }
 
     function invitationSelection(uid, key, assignment) {
-      let selection = currentSelection(uid);
-      return selection is map && selection.get('matchId', null) is string
+      let user = get(/databases/$(database)/documents/users/$(uid));
+      let selection = user == null ? {} : user.data.get('selection', {});
+      return user != null && user.data.role == 'mentee' && selection is map && selection.get('matchId', null) is string
              && assignment.get('matchId', null) is string
              && selectionPointsTo(selection, assignment.matchId, key);
     }
@@ -337,51 +270,14 @@ service cloud.firestore {
              && getAfter(job).data.kind == 'mentor' && getAfter(job).data.dispatchable == true;
     }
 
-    match /mentorBindings/{mentorKey} {
-      allow read, write: if false;
-    }
-
-    match /mentorSharedProfiles/{mentorKey} {
-      allow get: if (sessionAllowed()
-                    && isBoundMentor(mentorKey)
-                    && (resource == null || (
-                         currentMentorUid(get(/databases/$(database)/documents/mentorAssignments/$(mentorKey)).data)
-                         && approvedSharedProfile(
-                           resource.data,
-                           get(/databases/$(database)/documents/mentorAssignments/$(mentorKey)).data
-                         )
-                       )))
-                 || invitationOperator();
-      allow create, update: if createInvitationProfile(mentorKey);
-      allow list, delete: if false;
-    }
-
-    function canGetApprovedMentorProfile(mentorKey) {
-      let assignment = get(/databases/$(database)/documents/mentorAssignments/$(mentorKey)).data;
-      return assignment.menteeUid == request.auth.uid
-             && assignment.mentorUid is string
-             && mentorOwnsKey(assignment.mentorUid, mentorKey)
-             && (resource == null || (
-                  resource.data.mentorUid == assignment.mentorUid
-                  && resource.data.approvedAt is timestamp
-                  && approvedSharedProfile(resource.data, assignment)
-                ));
-    }
-
-    // The approved mentor view is separate from canonical profiles and intake.
-    match /menteeSharedMentorProfiles/{mentorKey} {
-      allow get: if isAdmin() || (sessionAllowed() && isMenteeSession() && canGetApprovedMentorProfile(mentorKey));
-      allow list, write: if false;
-    }
-
     // Users can read their own record; admins can list role records for the
     // dashboard's mentee exclusion and last-login display. Role and invitation
     // permissions are managed by trusted operators, outside client writes.
     match /users/{userId} {
       allow get: if (sessionAllowed() && request.auth.uid == userId)
-                 || (isAdmin() && (resource == null || resource.data.role == 'mentee'));
+                 || (isAdmin() && (resource == null || resource.data.role in ['mentee', 'mentor']));
       allow list: if isAdmin()
-                  && (resource.data.role == 'admin' || resource.data.role == 'mentee');
+                  && resource.data.role in ['admin', 'mentee', 'mentor'];
 
       allow update: if (sessionAllowed()
                     && request.auth.uid == userId
@@ -419,7 +315,7 @@ service cloud.firestore {
 
     function shareableRoleProfile(uid, profile) {
       return profile.get('uid', null) == uid && profile.keys().hasOnly([
-        'uid', 'displayName', 'firstName', 'lastName', 'cohort', 'languages',
+        'uid', 'displayName', 'firstName', 'lastName', 'cohort', 'languages', 'email', 'phone',
         'summaryEn', 'summaryHe', 'personalBackgroundEn', 'personalBackgroundHe',
         'professionalBackgroundEn', 'professionalBackgroundHe', 'goalsEn', 'goalsHe',
         'interestsEn', 'interestsHe', 'hobbiesEn', 'hobbiesHe'
@@ -435,32 +331,45 @@ service cloud.firestore {
              && mentee.data.role == 'mentee';
     }
 
-    function ownedRecommendation(mentorKey, mentorUid, menteeUid) {
-      let edge = get(/databases/$(database)/documents/mentorProfiles/$(mentorUid)/recommendationAccess/$(menteeUid));
-      return edge != null && edge.data.matchId is string
-             && recommendationMatches(edge.data.matchId, mentorKey, mentorUid, menteeUid);
-    }
-
     function recommendationMatches(matchId, mentorKey, mentorUid, menteeUid) {
       let matchDoc = get(/databases/$(database)/documents/matches/$(matchId));
       return matchDoc != null && matchDoc.data.mentorUid == mentorUid && matchDoc.data.mentorKey == mentorKey
              && matchDoc.data.menteeUid == menteeUid;
     }
 
+    function approvedAccess(assignment) {
+      return assignment.get('accessState', '') == 'approved'
+             && assignment.get('accessFor', null) == {
+               'assignedAt': assignment.assignedAt, 'matchId': assignment.matchId,
+               'mentorUid': assignment.mentorUid, 'menteeUid': assignment.menteeUid
+             };
+    }
+
+    function approvedPair(key, mentorUid, menteeUid, assignment) {
+      return currentProfilePair(key, mentorUid, menteeUid, assignment)
+             && approvedAccess(assignment.data)
+             && assignment.data.matchId is string
+             && selectedAssignmentMatch(key, assignment.data);
+    }
+
+    function selectedAssignmentMatch(key, assignment) {
+      let record = get(/databases/$(database)/documents/matches/$(assignment.matchId));
+      return record != null && record.data.decision == 'selected'
+             && record.data.menteeUid == assignment.menteeUid
+             && record.data.mentorUid == assignment.mentorUid
+             && record.data.mentorKey == key;
+    }
+
     function menteeCanReadMentor(uid) {
       let mentor = get(/databases/$(database)/documents/users/$(uid));
-      let key = mentor.data.get('mentorKey', null);
-      let caller = request.auth.uid;
-      return mentor.data.role == 'mentor' && key is string
-             && get(/databases/$(database)/documents/users/$(caller)).data.role == 'mentee'
-             && (currentProfilePair(key, uid, caller,
-                   get(/databases/$(database)/documents/mentorAssignments/$(key)))
-                 || ownedRecommendation(key, uid, caller));
+      let key = mentor == null ? null : mentor.data.get('mentorKey', null);
+      return key is string && approvedPair(key, uid, request.auth.uid,
+               get(/databases/$(database)/documents/mentorAssignments/$(key)));
     }
 
     function mentorCanReadMentee(uid) {
       let key = get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('mentorKey', null);
-      return key is string && currentProfilePair(key, request.auth.uid, uid,
+      return key is string && approvedPair(key, request.auth.uid, uid,
                get(/databases/$(database)/documents/mentorAssignments/$(key)));
     }
 
@@ -469,9 +378,13 @@ service cloud.firestore {
       let disclosure = resource == null ? {} : resource.data;
       return assignment != null && assignment.data.mentorUid is string && assignment.data.menteeUid is string
              && recipientUid in [assignment.data.mentorUid, assignment.data.menteeUid]
-             && currentProfilePair(mentorKey, assignment.data.mentorUid, assignment.data.menteeUid, assignment)
+             && approvedPair(mentorKey, assignment.data.mentorUid, assignment.data.menteeUid, assignment)
              && (resource == null || (disclosure.keys().hasOnly(['assignedAt', 'matchId', 'approvedAt', 'email', 'phone',
-                                          'matchReasonsEn', 'matchReasonsHe'])
+                                          'matchReasonsEn', 'matchReasonsHe', 'sharedInterestsEn', 'sharedInterestsHe'])
+             && (!disclosure.keys().hasAny(['sharedInterestsEn', 'sharedInterestsHe'])
+                 || (recipientUid == assignment.data.mentorUid
+                     && allowedSharedText(disclosure, 'sharedInterestsEn')
+                     && allowedSharedText(disclosure, 'sharedInterestsHe')))
              && disclosure.assignedAt == assignment.data.assignedAt && disclosure.approvedAt is timestamp
              && disclosure.matchId == assignment.data.matchId
              && recommendationMatches(disclosure.matchId, mentorKey, assignment.data.mentorUid, assignment.data.menteeUid)
@@ -504,19 +417,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    function ownsMenteeRecord(uid) {
-      return sessionAllowed() && request.auth.uid == uid && isMenteeSession();
-    }
-
     function incrementsFeedback(before, after) {
       let prior = before.get('feedbackActionCount', 0);
       let next = after.get('feedbackActionCount', null);
       return prior is int && next is int && next >= 1 && next <= 5 && next == prior + 1;
-    }
-
-    match /mentees/{menteeId} {
-      allow read: if isAdmin() || ownsMenteeRecord(menteeId);
-      allow write: if false;
     }
 
     function incrementsMatchFeedback(uid) {
@@ -544,7 +448,33 @@ service cloud.firestore {
                    && isAdmin() && hasClearedFinalSelection(uid, key, matchId));
     }
 
+    function ownsMatchDetails(matchId) {
+      let record = get(/databases/$(database)/documents/matches/$(matchId));
+      return record != null && ownsCanonicalMentee(record.data.menteeUid);
+    }
+
+    function approvedMentorDetails(matchId) {
+      let record = get(/databases/$(database)/documents/matches/$(matchId));
+      return record != null && record.data.mentorKey is string
+             && approvedMentorMatch(record.data.mentorKey, matchId, record.data.menteeUid);
+    }
+
+    function approvedMentorMatch(key, matchId, menteeUid) {
+      let assignment = get(/databases/$(database)/documents/mentorAssignments/$(key));
+      return assignment != null && assignment.data.matchId == matchId
+             && approvedPair(key, request.auth.uid, menteeUid, assignment);
+    }
+
     match /matches/{matchId} {
+      match /menteeView/details {
+        allow get: if isAdmin() || ownsMatchDetails(matchId);
+        allow list, write: if false;
+      }
+      match /mentorView/details {
+        allow get: if isAdmin() || (sessionAllowed() && approvedMentorDetails(matchId));
+        allow list, write: if false;
+      }
+
       allow read: if isAdmin() || ownsCanonicalMentee(resource.data.menteeUid);
       allow update: if changesMatchDecision(matchId);
       allow delete: if isAdmin()
@@ -561,9 +491,31 @@ service cloud.firestore {
              && hasClearedFinalSelection(uid, mentorKey, selection.matchId);
     }
 
+    function shareableProfileExists(path, uid) {
+      let profile = get(path);
+      return profile != null && shareableRoleProfile(uid, profile.data);
+    }
+
+    function changesAssignmentAccess(key) {
+      let before = resource.data;
+      let after = request.resource.data;
+      return isAdmin() && after.accessState in ['approved', 'revoked']
+             && before.get('accessState', '') != after.accessState
+             && after.accessChangedAt == request.time && after.accessChangedBy == request.auth.uid
+             && after.accessFor == { 'assignedAt': before.assignedAt, 'matchId': before.matchId,
+               'mentorUid': before.mentorUid, 'menteeUid': before.menteeUid }
+             && (after.accessState == 'revoked' || (before.matchId is string
+               && mentorOwnsKey(before.mentorUid, key) && invitationSelection(before.menteeUid, key, before)
+               && selectedAssignmentMatch(key, before)
+               && shareableProfileExists(/databases/$(database)/documents/menteeProfiles/$(before.menteeUid), before.menteeUid)
+               && shareableProfileExists(/databases/$(database)/documents/mentorProfiles/$(before.mentorUid), before.mentorUid)));
+    }
+
     function updatesAssignment(mentorKey) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
-      return changed.hasOnly(['portalAssignmentAt', 'portalMenteeUid', 'firstPortalAccessAt', 'lastPortalAccessAt'])
+      return changed.hasOnly(['accessState', 'accessChangedAt', 'accessChangedBy', 'accessFor'])
+        ? changesAssignmentAccess(mentorKey)
+        : changed.hasOnly(['portalAssignmentAt', 'portalMenteeUid', 'firstPortalAccessAt', 'lastPortalAccessAt'])
         ? sessionAllowed() && recordsPortalAccess(mentorKey)
         : changed.hasOnly(['invitationId', 'invitationState', 'invitationApprovedAt']) && attachesApproval(mentorKey);
     }
@@ -594,10 +546,5 @@ service cloud.firestore {
 
     }
 
-    // Admin-only mentor details. The Admin SDK bypasses these rules.
-    match /adminMentors/{mentorKey} {
-      allow read: if isAdmin();
-      allow write: if false;
-    }
   }
 }

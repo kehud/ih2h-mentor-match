@@ -20,6 +20,34 @@ const present = object => Object.fromEntries(Object.entries(object).filter(([, v
 const missing = (stored, values) => Object.fromEntries(Object.entries(present(values))
   .filter(([key]) => blank(stored?.[key])));
 const localized = (row, field) => present({ en: row[field + 'En'], he: row[field + 'He'] });
+const viewFields = (row, role) => Object.fromEntries(['En', 'He'].flatMap(language => [
+  ['reasons' + language, row[role + 'Reasons' + language]],
+  ['matchedAreas' + language, row[role + 'MatchedAreas' + language]
+    ?? (role === 'mentee' ? row['matchedAreas' + language] : undefined)]
+]).filter(([, value]) => value !== undefined));
+function workbookProfile(role, row, email) {
+  const fields = { email, languages: row[role + 'Languages'] };
+  const rawPhone = row[role + 'Phone']?.replace(/[ ().-]/g, '');
+  if (rawPhone) {
+    const phone = /^05\d{8}$/.test(rawPhone) ? '+972' + rawPhone.slice(1) : rawPhone.replace(/^00/, '+');
+    requireState(/^\+[1-9]\d{7,14}$/.test(phone), 'Workbook phone has an unsupported format.');
+    fields.phone = phone;
+  }
+  for (const [output, source] of Object.entries({ summary: 'Bio', professionalBackground: 'ProfessionalBackground',
+    goals: 'Goals', interests: 'Interests', hobbies: 'Hobbies' })) {
+    for (const language of ['En', 'He']) {
+      const value = row[role + source + language];
+      const text = Array.isArray(value) ? value.join('\n') : value;
+      if (text !== undefined) {
+        requireState(text.length <= 2000 && !/[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\+?\d[ .()-]?){9,}/.test(text),
+          'Shareable workbook text contains contact information or exceeds the size limit.');
+        fields[output + language] = text;
+      }
+    }
+  }
+  return present(fields);
+}
+
 
 function requireState(condition, message) {
   if (!condition) throw new Error(message);
@@ -72,16 +100,11 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
   const authUids = new Set(accounts.map(account => account.uid));
   const incomingByEmail = indexBy(workbook.rows.Matches, row => row.menteeEmail);
   return db.runTransaction(async tx => {
-    const [users, mentees, directory] = await Promise.all(
-      ['users', 'mentees', 'adminMentors'].map(name => tx.get(db.collection(name)))
-    );
+    const users = await tx.get(db.collection('users'));
     const rolesByUid = new Map(users.docs.map(doc => [doc.id, doc]));
-    const profilesByUid = new Map(mentees.docs.map(doc => [doc.id, doc]));
     const ownersByKey = indexBy(users.docs.filter(doc => doc.get('role') === 'mentor'), doc => doc.get('mentorKey'));
     const plannedKeys = new Set();
-    const directoryByKey = new Map(directory.docs.map(doc => [doc.id, doc]));
     const rolesByEmail = indexBy(users.docs, doc => emailKey(doc.get('email')));
-    const profilesByEmail = indexBy(mentees.docs, doc => emailKey(doc.get('email')));
     const people = new Map();
     for (const input of participants) {
       const { email, role, row } = input;
@@ -91,18 +114,14 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
       const reservation = reservations.get(email);
       const uid = account?.uid ?? reservation?.uid ?? `preview-${digest(email)}`;
       const userDoc = rolesByUid.get(uid);
-      const legacyProfile = profilesByUid.get(uid);
       requireState(identities.length <= 1 && !account?.disabled && account?.customClaims?.admin !== true
         && (!account?.customClaims?.role || account.customClaims.role === role)
         && (!account || role !== 'mentor' || mentorIdentityCompatible(account, email))
         && (!reservation || (account ? account.uid === reservation.uid : !authUids.has(reservation.uid)))
         && (!commit || account), `${label}: conflicting or unavailable Auth identity.`);
       requireState((!userDoc || (account && userDoc.get('role') === role && (blank(userDoc.get('email')) || emailKey(userDoc.get('email')) === email)))
-        && (rolesByEmail.get(email) ?? []).every(doc => doc.id === uid)
-        && (profilesByEmail.get(email) ?? []).every(doc => role === 'mentee' && doc.id === uid),
-      `${label}: role or legacy identity conflict.`);
-      requireState(role === 'mentor' ? !legacyProfile : (!legacyProfile || (account
-        && (blank(legacyProfile.get('email')) || emailKey(legacyProfile.get('email')) === email))), `${label}: legacy mentee identity conflict.`);
+        && (rolesByEmail.get(email) ?? []).every(doc => doc.id === uid),
+      `${label}: canonical role or identity conflict.`);
       const mentorKey = role === 'mentor' ? userDoc?.get('mentorKey') ?? mentorKeyForEmail(email, secret) : null;
       if (mentorKey !== null) {
         requireState(typeof mentorKey === 'string' && mentorKey && !mentorKey.includes('/')
@@ -110,7 +129,7 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
         `${label}: conflicting canonical mentor key.`);
         plannedKeys.add(mentorKey);
       }
-      people.set(email, { ...input, uid, account, userDoc, legacyProfile, mentorKey, label });
+      people.set(email, { ...input, uid, account, userDoc, mentorKey, label });
 
     }
 
@@ -125,7 +144,6 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
       const intake = db.doc(`privateIntake/${uid}`);
       const [canonical, privateDoc, ...relationship] = await Promise.all([
         tx.get(ref), tx.get(intake), ...(role === 'mentee' && incoming.length ? [
-          tx.get(db.collection('matches').where('menteeId', '==', uid)),
           tx.get(db.collection('matches').where('menteeUid', '==', uid)),
           tx.get(db.collection('mentorAssignments').where('menteeUid', '==', uid))
         ] : [])
@@ -136,13 +154,12 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
       protectedMentees: 0, newMatches: 0, removedMatches: 0, updatedMatches: 0, privateReasons: 0 };
 
     for (const { person, canonical, privateDoc } of matchSets) {
-      const { row, email, role, uid, account, legacyProfile, userDoc, mentorKey, label } = person;
+      const { row, email, role, uid, account, userDoc, mentorKey, label } = person;
       const { row: rowNumber, menteeEmail, mentorEmail, menteeName, mentorName, cohort, ...intakeFields } = row;
-      const name = legacyProfile
-        ? [legacyProfile.get('firstName'), legacyProfile.get('lastName')].filter(Boolean).join(' ')
-        : undefined;
-      const [firstName, ...lastNames] = (name || canonical.get('displayName') || person.name || account?.displayName || '').trim().split(/\s+/);
-      const storedCohorts = [legacyProfile?.get('cohort'), canonical.get('cohort')].filter(value => !blank(value));
+      const name = canonical.get('displayName')
+        || [canonical.get('firstName'), canonical.get('lastName')].filter(Boolean).join(' ');
+      const [firstName, ...lastNames] = (name || person.name || account?.displayName || '').trim().split(/\s+/);
+      const storedCohorts = [canonical.get('cohort')].filter(value => !blank(value));
       requireState(new Set([...storedCohorts, ...[cohort].filter(value => !blank(value))]).size <= 1,
         `${label}: cohort differs from the stored profile.`);
       const effectiveCohort = storedCohorts[0] ?? cohort;
@@ -151,16 +168,19 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
       `${label}: conflicting UID profile or private intake owner.`);
       const legacyNames = { firstName, lastName: lastNames.join(' ') };
       const metadata = role === 'mentee' && !userDoc ? {
-        status: legacyProfile?.get('status') ?? 'active',
-        createdAt: legacyProfile?.get('createdAt')
-          ?? (commit ? Timestamp.fromDate(new Date(account.metadata.creationTime)) : undefined)
+        status: 'active',
+        createdAt: commit ? Timestamp.fromDate(new Date(account.metadata.creationTime)) : undefined
       } : {};
       write(db.doc(`users/${uid}`), userDoc, userDoc
         ? missing(userDoc.data(), { email, mentorKey }) : { email, role, ...present({ mentorKey, ...metadata }) });
+      const shareable = workbook.version === 3 ? workbookProfile(role, row, email) : {};
+      requireState(Object.entries(shareable).every(([field, value]) =>
+        blank(canonical.get(field)) || isDeepStrictEqual(canonical.get(field), value)),
+      `${label}: existing canonical shareable field differs from workbook.`);
       write(canonical.ref, canonical.exists, canonical.exists
-        ? missing(canonical.data(), { displayName: [firstName, ...lastNames].join(' '), cohort: effectiveCohort,
+        ? missing(canonical.data(), { ...shareable, displayName: [firstName, ...lastNames].join(' '), cohort: effectiveCohort,
           ...(role === 'mentee' ? legacyNames : {}) })
-        : { uid, ...present({ displayName: [firstName, ...lastNames].join(' '), cohort: effectiveCohort,
+        : { uid, ...present({ ...shareable, displayName: [firstName, ...lastNames].join(' '), cohort: effectiveCohort,
           ...(role === 'mentee' ? legacyNames : {}) }) });
       const privateV2 = privateDoc.get('v2');
       const priorFields = privateDoc.get('v2.fields');
@@ -183,19 +203,13 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
           v2: { ...(Object.keys(privateFields).length ? { fields: privateFields } : {}), ...provenance }
         });
       }
-      if (role === 'mentor') {
-        const directoryDoc = directoryByKey.get(mentorKey);
-        if (!directoryDoc) write(db.doc(`adminMentors/${mentorKey}`), false, { mentorEmail: email });
-
-      }
     }
 
     for (const { person, relationship, incoming } of matchSets) {
       if (person.role !== 'mentee' || !incoming.length) continue;
       const { uid, userDoc, label } = person;
-      const [legacyMatches, uidMatches, assignments] = relationship;
-      const existing = [...new Map([...legacyMatches.docs, ...uidMatches.docs].map(doc => [doc.id, doc])).values()];
-      requireState(existing.every(doc => (doc.get('menteeUid') ?? doc.get('menteeId')) === uid), `${label}: conflicting match ownership.`);
+      const [uidMatches, assignments] = relationship;
+      const existing = uidMatches.docs;
       const existingByKey = indexBy(existing, doc => doc.get('mentorKey'));
       requireState([...existingByKey.values()].every(docs => docs.length === 1)
         && existing.every(doc => typeof doc.get('mentorKey') === 'string' && doc.get('mentorKey')),
@@ -213,37 +227,41 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
         requireState(!stored || stored.get('mentorUid') === undefined || stored.get('mentorUid') === mentorUid,
           `Matches row ${row.row}: stored mentor UID conflicts with Auth.`);
         const ref = stored?.ref ?? db.doc(`matches/${digest(JSON.stringify([uid, mentorKey]))}`);
-        if (!protectedSet) {
+        if (!stored) {
+          const rankCollision = existing.some(doc => doc.get('rank') === row.rank);
+          requireState(workbook.version !== 3 || !rankCollision, `Matches row ${row.row}: rank conflicts with a retained match.`);
           const mentorName = mentor.name || mentor.account?.displayName || '';
-          const data = { menteeUid: uid, mentorKey, mentorUid, rank: row.rank, matchScore: row.matchScore };
-          for (const [key, field] of [['reasons', 'menteeReasons'], ['matchedAreas', 'matchedAreas']]) {
-            const values = localized(row, field);
-            const prior = stored?.get(key);
-            // Legacy unlocalized arrays apply to both languages.
-            const baseline = Array.isArray(prior) ? { en: prior, he: prior } : prior;
-            if (Object.keys(values).length || !stored) data[key] = { ...baseline, ...values };
-          }
-          if (!stored) {
-            requireState(!(await tx.get(ref)).exists, `Matches row ${row.row}: deterministic match ID collision.`);
-            write(ref, false, { ...data, mentorDisplayName: mentorName.trim().split(/\s+/)[0],
-              mentorBio: {}, mentorProfessionalBackground: {}, mentorInterests: {},
-              decision: 'pending', generatedAt: timestampForNew(row, workbook, offset) });
-            counts.newMatches++;
-          } else {
-            const changed = Object.fromEntries(Object.entries(data)
-              .filter(([field, value]) => !isDeepStrictEqual(stored.get(field), value)));
-            write(ref, stored, changed);
-            if (Object.keys(changed).length) counts.updatedMatches++;
-          }
+          requireState(workbook.version !== 3 || !/[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}|(?:\+?\d[ .()-]?){9,}/.test(mentorName),
+            `Matches row ${row.row}: recommendation name contains contact information.`);
+          requireState(!(await tx.get(ref)).exists, `Matches row ${row.row}: deterministic match ID collision.`);
+          write(ref, false, { menteeUid: uid, mentorKey, mentorUid, rank: row.rank, matchScore: row.matchScore,
+            mentorDisplayName: mentorName.trim().split(/\s+/)[0], mentorBio: {}, mentorProfessionalBackground: {},
+            mentorInterests: {}, decision: 'pending', generatedAt: timestampForNew(row, workbook, offset) });
+          counts.newMatches++;
+        } else if (workbook.version === 3) {
+          requireState(stored.get('mentorUid') === mentorUid, `Matches row ${row.row}: reconcile the stored mentor UID first.`);
+          requireState(stored.get('rank') === row.rank && stored.get('matchScore') === row.matchScore,
+            `Matches row ${row.row}: existing rank or score differs. Preserve it and review.`);
+        } else if (!protectedSet) {
+          const changed = Object.fromEntries(Object.entries({ rank: row.rank, matchScore: row.matchScore })
+            .filter(([field, value]) => !isDeepStrictEqual(stored.get(field), value)));
+          write(ref, stored, changed);
+          if (Object.keys(changed).length) counts.updatedMatches++;
         }
-        if (!protectedSet || stored.get('menteeUid') === uid
-          && stored.get('mentorUid') === mentorUid) {
-          const edgeRef = db.doc(`mentorProfiles/${mentorUid}/recommendationAccess/${uid}`);
-          const edge = await tx.get(edgeRef);
-          if (edge.get('matchId') !== ref.id) write(edgeRef, edge.exists, { matchId: ref.id });
+        for (const role of ['mentee', 'mentor']) {
+          const proposed = viewFields(row, role);
+          if (!Object.keys(proposed).length) continue;
+          const detail = await tx.get(ref.collection(role + 'View').doc('details'));
+          if (workbook.version === 3) {
+            requireState(Object.entries(proposed).every(([field, value]) =>
+              detail.get(field) === undefined || isDeepStrictEqual(detail.get(field), value)),
+            `Matches row ${row.row}: existing ${role} details conflict.`);
+          }
+          const additions = Object.fromEntries(Object.entries(proposed).filter(([field]) => detail.get(field) === undefined));
+          if (Object.keys(additions).length) write(detail.ref, detail.exists, additions);
         }
         const reasons = localized(row, 'mentorReasons');
-        if (Object.keys(reasons).length) {
+        if (workbook.version === 2 && Object.keys(reasons).length) {
           const privateRef = db.doc(`privateIntake/${mentorUid}/matchReasons/${ref.id}`);
           const snapshot = await tx.get(privateRef);
           requireState(!snapshot.exists || (snapshot.get('mentorUid') === mentorUid
@@ -256,7 +274,7 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
           }
         }
       }
-      if (!protectedSet) {
+      if (!protectedSet && workbook.version === 2) {
         for (const doc of existing.filter(doc => doc.get('menteeUid') === uid && !retainedKeys.has(doc.get('mentorKey')))) {
           writes.push({ ref: doc.ref, remove: true });
           counts.removedMatches++;
@@ -278,7 +296,7 @@ async function inspectOrWrite(db, workbook, participants, accounts, reservations
 
 export async function runImportV2({ input, secret, auth, db, output, dryRun = false, newMatchOffset }) {
   const workbook = loadV2Workbook(input);
-  const summary = { dryRun, rows: Object.fromEntries(Object.entries(workbook.rows).map(([sheet, rows]) => [sheet, rows.length])),
+  const summary = { dryRun, workbookVersion: workbook.version, rows: Object.fromEntries(Object.entries(workbook.rows).map(([sheet, rows]) => [sheet, rows.length])),
     errors: workbook.errors };
   if (summary.errors.length || (dryRun && !auth && !db)) return summary;
   requireState(auth && db && secret, 'Connected imports require Auth, Firestore and MENTOR_KEY_SECRET.');
@@ -330,10 +348,12 @@ export async function runImportV2({ input, secret, auth, db, output, dryRun = fa
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    'dry-run': { type: 'boolean' }, live: { type: 'boolean' }, 'new-match-offset': { type: 'string' }
+    'dry-run': { type: 'boolean' }, live: { type: 'boolean' }, v3: { type: 'boolean' }, 'new-match-offset': { type: 'string' }
   } });
   requireState(positionals.length === 1, 'Usage: npm run import-v2 -- workbook.xlsx [--dry-run] [--live] [--new-match-offset=+HH:MM]');
   const dryRun = Boolean(values['dry-run']);
+  if (values.v3 || (values.live && !dryRun)) requireState(loadV2Workbook(positionals[0]).version === 3,
+    'Live writes require the V3 workbook. Use historical workbooks only for dry runs or emulator rehearsal.');
   const options = { input: positionals[0], dryRun, secret: process.env.MENTOR_KEY_SECRET,
     newMatchOffset: values['new-match-offset'] };
   let app;

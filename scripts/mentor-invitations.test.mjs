@@ -17,9 +17,10 @@ function fixture(sendStatus = 'successful') {
   const records = new Map([
     [jobPath, { mentorKey: 'mentor-key', menteeUid: 'mentee', assignedAt, approvedBy: 'operator', kind: 'mentor', dispatchable: true,
       recipient, state: 'approved' }],
-    [assignmentPath, { menteeUid: 'mentee', mentorUid: 'mentor-uid', matchId: 'selected-match', assignedAt, invitationId: id }],
+    [assignmentPath, { menteeUid: 'mentee', mentorUid: 'mentor-uid', matchId: 'selected-match', accessState: 'approved', assignedAt, invitationId: id,
+      accessFor: { menteeUid: 'mentee', mentorUid: 'mentor-uid', matchId: 'selected-match', assignedAt } }],
     ['users/mentee', { role: 'mentee', selection: { mentorKey: 'mentor-key', matchId: 'selected-match' } }],
-    ['mentorSharedProfiles/mentor-key', { menteeUid: 'mentee', assignedAt, displayName: 'Private Name' }],
+    ['menteeProfiles/mentee', { uid: 'mentee', displayName: 'Private Name' }],
     ['users/mentor-uid', { role: 'mentor', mentorKey: 'mentor-key', email: recipient }],
     ['mentorProfiles/mentor-uid', { uid: 'mentor-uid', displayName: 'Approved Mentor' }],
     ['matches/selected-match', { menteeUid: 'mentee', mentorUid: 'mentor-uid', mentorKey: 'mentor-key', decision: 'selected' }],
@@ -181,7 +182,7 @@ test('conflicting accounts and reassignments do not dispatch', async () => {
   await assert.rejects(deliverInvitation(state.options), /Incompatible or missing provisioned mentor Auth account/);
   assert.equal(state.records.get('users/existing').role, 'mentee');
   state.records.set(assignmentPath, { ...state.records.get(assignmentPath), assignedAt: Timestamp.fromMillis(2000) });
-  await assert.rejects(deliverInvitation(state.options), /Assignment or selection changed/);
+  await assert.rejects(deliverInvitation(state.options), /Assignment approval is missing or stale|Assignment or selection changed/);
   assert.equal(state.deliveries.length, 0);
 });
 
@@ -190,6 +191,26 @@ test('dispatch does not provision an unverified mentor identity', async () => {
   state.accounts.delete('mentor-uid');
   await assert.rejects(deliverInvitation(state.options), { code: 'auth/user-not-found' });
   assert.equal(state.accounts.size, 0);
+  assert.equal(state.deliveries.length, 0);
+});
+
+test('revoking profile access while preparing an invitation prevents dispatch', async () => {
+  const state = fixture();
+  const prepare = async () => {
+    state.records.set(assignmentPath, { ...state.records.get(assignmentPath), accessState: 'revoked' });
+    return async () => assert.fail('Revoked assignment cannot send');
+  };
+  await assert.rejects(deliverInvitation({ ...state.options, prepare }), /Assignment or selection changed/);
+  assert.equal(state.records.get(jobPath).state, 'failed');
+  assert.equal(state.deliveries.length, 0);
+});
+
+test('dispatch rejects a mismatched selected match even with a valid canonical profile', async () => {
+  const state = fixture();
+  const path = 'matches/selected-match';
+  state.records.set(path, { ...state.records.get(path), menteeUid: 'another-mentee' });
+  await assert.rejects(deliverInvitation(state.options), /Selected match changed/);
+  assert.equal(state.records.get(jobPath).state, 'approved');
   assert.equal(state.deliveries.length, 0);
 });
 
@@ -232,9 +253,10 @@ test('mentor invitation uses the branded template and the existing secure setup 
 
 test('delivery accepts expanded approved fields but does not include them in the invitation', async () => {
   const state = fixture();
-  const key = 'mentorSharedProfiles/mentor-key';
-  state.records.set(key, {
-    ...state.records.get(key), goals: 'Approved goals', matchReasons: 'Approved reasons',
+  const key = 'menteeProfiles/mentee';
+  state.records.set(key, { ...state.records.get(key), goalsEn: 'Approved goals' });
+  state.records.set('mentorSharedProfiles/mentor-key', {
+    displayName: 'Unrelated projection', matchReasons: 'Approved reasons',
     email: 'shared@example.test', phone: '+12025550123'
   });
   assert.equal(await deliverInvitation(state.options), 'sent');
@@ -255,10 +277,10 @@ test('delivery reuses a linked password identity and records the actual UID for 
   state.records.set(`users/${uid}`, { role: 'mentor', mentorKey: 'mentor-key', email: recipient });
   state.records.set(assignmentPath, { ...state.records.get(assignmentPath), mentorUid: uid, matchId: 'selected-match' });
   state.records.set('users/mentee', { role: 'mentee', selection: { mentorKey: 'mentor-key', matchId: 'selected-match' } });
-  const profile = 'mentorSharedProfiles/mentor-key';
-  state.records.set(profile, { ...state.records.get(profile), mentorUid: 'wrong-uid', goalsHe: 'מטרה' });
-  await assert.rejects(deliverInvitation(state.options), /missing or stale/);
-  state.records.set(profile, { ...state.records.get(profile), mentorUid: uid });
+  const profile = 'menteeProfiles/mentee';
+  state.records.set(profile, { ...state.records.get(profile), uid: 'wrong-uid', goalsHe: 'מטרה' });
+  await assert.rejects(deliverInvitation(state.options), /Canonical shareable mentee name is missing or invalid/);
+  state.records.set(profile, { ...state.records.get(profile), uid: 'mentee' });
   assert.equal(await deliverInvitation(state.options), 'sent');
   assert.equal(state.records.get(jobPath).recipientUid, uid);
   assert.notEqual(state.records.get(jobPath).reservedUid, uid);

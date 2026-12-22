@@ -155,3 +155,7 @@ Mentee and admin clients select using the same three records: the UID-owned matc
 ### Transitional mentor directory rollout
 
 Pause approval and the invitation worker. With a fresh recovery backup, run `node scripts/audit-mentor-invitation-cutover.mjs --live`. The read-only audit lists assignments whose canonical UID, mentor key, Auth account, match or selection needs review. Resolve every hold before rollout. Provision missing mentors through trusted V2 import and verify the existing match and assignment IDs and timestamps. Review any inconsistent references in place under separate authorization. Keep queued work and original receipts for reconciliation. Switch the approval rules, admin client and worker together, and resume dispatch only after a fresh audit returns zero holds. Retain the display directory and legacy migration and recovery inputs through the rollback window.
+
+### V3 verification and rollout
+
+Reconcile legacy sources with the [V3 migration procedure](MIGRATION_PLAN.md#v3-cutover). The reviewed historical mentee profile has a one-time backfill for ten absent fields whose approved projection and stored intake agree. The backfill preserves both source records and leaves access approval to the admin. Verify Top-N recommendation behavior, independent admin approval, both portal views, revocation and resend in emulators. Pause writers and workers before production backup and migration. Coordinate Hosting, rules and worker changes under the write pause. Require explicit review of every existing selection before granting V3 access.

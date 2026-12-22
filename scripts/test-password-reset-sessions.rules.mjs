@@ -35,10 +35,10 @@ before(async () => {
     const batch = writeBatch(db);
     batch.set(doc(db, 'users', mentee), { role: 'mentee' });
     batch.set(doc(db, 'users', admin), { role: 'admin' });
-    batch.set(doc(db, 'mentees', mentee), { cohort: 'Demo' });
+    batch.set(doc(db, 'menteeProfiles', mentee), { uid: mentee, cohort: 'Demo' });
     batch.set(doc(db, 'matches', 'demo-match'), { menteeUid: mentee, decision: 'pending' });
     batch.set(doc(db, 'mentorAssignments', 'demo-mentor'), { menteeUid: mentee });
-    batch.set(doc(db, 'adminMentors', 'demo-mentor'), { name: 'Mentor' });
+    batch.set(doc(db, 'users', 'demo-mentor'), { role: 'mentor', mentorKey: 'demo-mentor', email: 'mentor@example.test' });
     await batch.commit();
   });
 });
@@ -49,7 +49,7 @@ test('pre-reset or refreshed tokens lose access to roles, matches, assignments, 
   const sameSecond = client(mentee, cutoff);
   const fresh = client(mentee, cutoff + 1);
   const wrongProvider = client(mentee, cutoff + 1, 'custom');
-  const paths = [`users/${mentee}`, `mentees/${mentee}`, 'matches/demo-match', 'mentorAssignments/demo-mentor'];
+  const paths = [`users/${mentee}`, `menteeProfiles/${mentee}`, 'matches/demo-match', 'mentorAssignments/demo-mentor'];
   await assertSucceeds(getDoc(doc(old, paths[0])));
   await updateReset(mentee, null);
   await assertFails(getDoc(doc(fresh, paths[0])));
@@ -69,7 +69,7 @@ test('pre-reset or refreshed tokens lose access to roles, matches, assignments, 
 test('the admin role cannot bypass a pending reset or rewrite trusted reset state', async () => {
   const old = client(admin, cutoff - 1);
   const fresh = client(admin, cutoff + 1);
-  const path = 'adminMentors/demo-mentor';
+  const path = 'users/demo-mentor';
   await assertSucceeds(getDoc(doc(old, path)));
   await assertFails(setDoc(doc(old, resetDoc(mentee)), { authAfter: 0 }));
   await updateReset(admin, null);

@@ -143,7 +143,7 @@ describe('Admin cohorts', () => {
     expect(panel.querySelector('tbody tr')?.textContent).toContain('Mentor One');
     expect(panel.querySelector('tbody tr')?.textContent).toContain('andrew');
     expect(panel.querySelector('tbody')?.textContent).not.toContain('anna');
-    panel.querySelector<HTMLButtonElement>('tbody button')!.click();
+    panel.querySelector<HTMLButtonElement>('tbody button[aria-label^="Details for"]')!.click();
     fixture.detectChanges();
     const detail = page.querySelector<HTMLDialogElement>('.record-dialog')!;
     expect(detail.open).toBeTrue();
@@ -167,11 +167,39 @@ describe('Admin cohorts', () => {
     fixture.detectChanges();
     expect(panel.querySelectorAll('tbody tr').length).toBe(1);
     expect(panel.querySelector('tbody tr')?.textContent).toContain('legacy');
-    panel.querySelector<HTMLButtonElement>('tbody button')!.click();
+    panel.querySelector<HTMLButtonElement>('tbody button[aria-label^="Details for"]')!.click();
     fixture.detectChanges();
     expect(detail.textContent).toContain('legacy-mentor');
     detail.close();
     expect(getDashboard).toHaveBeenCalledTimes(1);
+  });
+
+  it('approves and revokes profile access independently of invitation delivery', async () => {
+    Object.assign(TestBed.inject(AuthService), { uid: 'operator' });
+    const service = TestBed.inject(AdminService);
+    service.setAssignmentAccess = jasmine.createSpy('setAssignmentAccess').and.resolveTo();
+    service.queueInvitation = jasmine.createSpy('queueInvitation');
+    const component = TestBed.createComponent(AdminComponent).componentInstance;
+    const mentor: AdminDashboard['mentorRows'][number] = {
+      id: 'mentor-one', mentorFullName: 'Mentor One', mentorEmail: 'mentor@example.test',
+      assignmentStatus: 'assigned', assignedMenteeUid: 'anna',
+      assignedMenteeName: 'anna', assignedMenteeEmail: 'anna@example.test',
+      assignedAt: earlier, activeMatchCount: 1, activeMatchCountsByCohort: new Map()
+    };
+    component.dashboard = { ...dashboard, mentorRows: [mentor], rows: [
+      mentee('anna', { selectedAt: earlier, assignedMentorKeys: [mentor.id], selectionStatus: 'selected' })
+    ] };
+    component.canApprove = true;
+    let [row] = component.cohortRelationships;
+    expect(component.canQueueInvitation(row)).toBeFalse();
+    await component.changeAssignmentAccess(row);
+    [row] = component.cohortRelationships;
+    expect(component.canQueueInvitation(row)).toBeTrue();
+    await component.changeAssignmentAccess(row);
+    expect(component.canQueueInvitation(component.cohortRelationships[0])).toBeFalse();
+    expect(service.setAssignmentAccess).toHaveBeenCalledWith(mentor.id, 'anna', earlier, 'approved', 'operator');
+    expect(service.setAssignmentAccess).toHaveBeenCalledWith(mentor.id, 'anna', earlier, 'revoked', 'operator');
+    expect(service.queueInvitation).not.toHaveBeenCalled();
   });
 
   it('keeps Details and hides the resend action after the mentor connects', async () => {
@@ -182,7 +210,7 @@ describe('Admin cohorts', () => {
       assignmentStatus: 'assigned' as const, assignedMenteeUid: 'anna',
       assignedMenteeName: 'anna', assignedMenteeEmail: 'anna@example.test',
       activeMatchCount: 1, activeMatchCountsByCohort: new Map(),
-      invitationState: 'sent' as const, invitationId: 'sent-invitation', invitedAt: earlier,
+      accessState: 'approved' as const, invitationState: 'sent' as const, invitationId: 'sent-invitation', invitedAt: earlier,
       connectedMenteeUid: undefined as string | undefined
     };
     spyOn(TestBed.inject(AdminService), 'getDashboard').and.resolveTo({

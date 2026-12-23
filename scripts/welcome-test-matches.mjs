@@ -71,33 +71,31 @@ const mentors = [
   ...mentor,
   rank: index + 1,
   matchId: idPrefix + (index + 1),
-  mentorKey: idPrefix + mentor.slug,
-  mentorEmail: mentor.slug + '+' + idPrefix + 'fixture@example.invalid'
+  mentorKey: idPrefix + mentor.slug
 }));
 
 const keys = mentors.map(mentor => mentor.mentorKey);
 const lists = value => bilingual([value.en], [value.he]);
 
 async function readFixture(transaction, db) {
-  const [accountDocs, matches, relatedMatches, directory, assignments, ownedAssignments] = await Promise.all([
+  const [accountDocs, matches, relatedMatches, mentorUsers, assignments, ownedAssignments] = await Promise.all([
     transaction.getAll(db.doc('users/' + liveTestUid), db.doc('menteeProfiles/' + liveTestUid)),
     transaction.getAll(...mentors.map(mentor => db.doc('matches/' + mentor.matchId))),
     transaction.get(db.collection('matches').where('mentorKey', 'in', keys)),
-    transaction.getAll(...keys.map(key => db.doc('adminMentors/' + key))),
+    transaction.get(db.collection('users').where('mentorKey', 'in', keys)),
     transaction.getAll(...keys.map(key => db.doc('mentorAssignments/' + key))),
     transaction.get(db.collection('mentorAssignments').where('menteeUid', '==', liveTestUid))
   ]);
   const [role, profile] = accountDocs;
   assertLiveTestDocuments(role, profile, testEmail);
   if (!role.exists || !profile.exists) throw new Error('The reserved test account needs its existing role and profile.');
+  if (!mentorUsers.empty) throw new Error('A synthetic mentor key belongs to a canonical user.');
 
   for (const [index, mentor] of mentors.entries()) {
     const match = matches[index];
-    const contact = directory[index];
     const assignment = assignments[index];
     if ((match.exists && (match.get('menteeUid') !== liveTestUid || match.get('mentorKey') !== mentor.mentorKey
       || match.get('rank') !== mentor.rank))
-      || (contact.exists && (contact.get('mentorEmail') !== mentor.mentorEmail || contact.get('mentorFullName') !== mentor.name))
       || (assignment.exists && assignment.get('menteeUid') !== liveTestUid)) {
       throw new Error('A fixture ID is occupied by data outside this test.');
     }
@@ -106,18 +104,17 @@ async function readFixture(transaction, db) {
     throw new Error('A synthetic mentor key is referenced outside the fixture.');
   }
 
-  return { profile: role, matches, directory, assignments, ownedAssignments };
+  return { profile: role, matches, assignments, ownedAssignments };
 }
 
 function createFixture(transaction, fixture, ownedMatches) {
-  const { profile, matches, directory, assignments, ownedAssignments } = fixture;
-  if (ownedMatches.size || ownedAssignments.size || [...matches, ...directory, ...assignments].some(doc => doc.exists)
+  const { profile, matches, assignments, ownedAssignments } = fixture;
+  if (ownedMatches.size || ownedAssignments.size || [...matches, ...assignments].some(doc => doc.exists)
     || testProfileFields.some(field => profile.get(field) !== undefined)) {
     throw new Error('The test account or fixture already has match, assignment, selection, or feedback data.');
   }
 
   for (const [index, mentor] of mentors.entries()) {
-    transaction.create(directory[index].ref, { mentorFullName: mentor.name, mentorEmail: mentor.mentorEmail });
     transaction.create(matches[index].ref, {
       menteeUid: liveTestUid,
       mentorKey: mentor.mentorKey,
@@ -136,7 +133,7 @@ function createFixture(transaction, fixture, ownedMatches) {
 }
 
 function cleanupFixture(transaction, fixture, ownedMatches) {
-  const { profile, matches, directory, assignments, ownedAssignments } = fixture;
+  const { profile, matches, assignments, ownedAssignments } = fixture;
   const selectedId = profile.get('selection.matchId');
   const selectedKey = profile.get('selection.mentorKey');
   const byId = mentors.find(mentor => mentor.matchId === selectedId);
@@ -160,10 +157,9 @@ function cleanupFixture(transaction, fixture, ownedMatches) {
   if (profileUpdates.length) {
     transaction.update(profile.ref, Object.fromEntries(profileUpdates.map(field => [field, FieldValue.delete()])));
   }
-  const documents = [...matches, ...directory, ...assignments].filter(doc => doc.exists);
+  const documents = [...matches, ...assignments].filter(doc => doc.exists);
   for (const document of documents) transaction.delete(document.ref);
   return { deletedMatches: matches.filter(doc => doc.exists).length,
-    deletedMentors: directory.filter(doc => doc.exists).length,
     deletedAssignments: assignments.filter(doc => doc.exists).length, clearedProfileFields: profileUpdates };
 }
 
@@ -183,7 +179,7 @@ async function main() {
     const result = await db.runTransaction(async transaction => {
       const fixture = await readFixture(transaction, db);
       if (action === 'verify') {
-        if ([...fixture.matches, ...fixture.directory].some(doc => !doc.exists)) {
+        if (fixture.matches.some(doc => !doc.exists)) {
           throw new Error('The fixture is incomplete.');
         }
         return { matches: fixture.matches.map(match => ({
@@ -193,7 +189,7 @@ async function main() {
       const ownedMatches = await transaction.get(db.collection('matches').where('menteeUid', '==', liveTestUid));
       if (action === 'cleanup') return cleanupFixture(transaction, fixture, ownedMatches);
       createFixture(transaction, fixture, ownedMatches);
-      return { createdMatches: mentors.length, createdMentors: mentors.length };
+      return { createdMatches: mentors.length };
     }, { readOnly: action === 'verify' });
     console.log(JSON.stringify({ action, project: target, uid: liveTestUid, ...result }, null, 2));
   } finally {

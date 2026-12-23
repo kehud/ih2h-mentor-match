@@ -1,12 +1,12 @@
 # Database schema and Excel V2 contract
 
-The V3 candidate section at the end describes the current local implementation. Earlier sections retain rollout and recovery context.
+V3 is deployed. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [open checks](../BACKLOG.md#v3-security-and-maintenance).
 
 See [System design](SYSTEM_DESIGN.md), [Business logic](BUSINESS_LOGIC.md), and [Flows](FLOWS.md).
 
-## Current Firestore ownership and access
+## Historical Firestore ownership and access
 
-Production runs the additive compatibility schema. UID-based role profiles, private intake, unified invitation history, and the migration journal are live alongside the paths below. Current application dependencies remain in place until cutover.
+The earlier release ran the additive compatibility schema. UID-based role profiles, private intake, unified invitation history, and the migration journal are live alongside the paths below. Current application dependencies remain in place until cutover.
 
 | Path | Data and source of truth | Client boundary and trusted writers |
 | --- | --- | --- |
@@ -41,15 +41,15 @@ The target retains seven top-level business collections and two operational coll
 
 Canonical role profile documents contain only shareable workbook data. Counterpart reads check the document field allowlist and open the whole document. The shareable fields include names, cohort, languages, and localized biography, background, goals, interests and hobbies. The assigned mentor can see the mentee’s approved goals and cohort. The trusted local publisher checks the UID, V2 workbook hash and row, exact intake values, and the role’s standing workbook-audience policy before filling blank fields. Keep account metadata, raw intake, consent evidence and selection pointers outside these documents.
 
-- **Recommendations.** `mentorProfiles/{mentorUid}/recommendationAccess/{menteeUid}` contains only `matchId`. Rules follow that exact document to `matches/{matchId}`, validate both UIDs and the mentor key from `users/{mentorUid}`, and preserve access for existing owned recommendations marked passed. The V2 importer maintains the lookup on eligible imports. The deployed profile cutover backfilled existing lookups. Recommendation cards retain snapshots and query matches by canonical ownership in this release.
+- **Historical recommendations.** The old `mentorProfiles/{mentorUid}/recommendationAccess/{menteeUid}` lookup stores a match ID. Current V3 rules do not consult it or grant profile access through it.
 - **Assignments.** Rules resolve the opaque key from the mentor’s `users/{uid}.mentorKey`, read `mentorAssignments/{mentorKey}`, and verify both roles and UIDs. Only exact counterpart profile gets are allowed. `mentorAssignments/{mentorKey}/disclosures/{recipientUid}` holds `assignedAt`, `matchId`, `approvedAt` and optional consented `email`, `phone`, `matchReasonsEn` and `matchReasonsHe`. Read access checks the recipient, assignment instance, and owned selected match. Keep contact absent before assignment and reasons specific to their intended recipient.
 - **Selection and feedback.** The client and rules use `users/{menteeUid}.selection: { matchId, mentorKey }` for the uniqueness lock. A selection sets the lock, creates the assignment, and marks its owned match selected in one transaction. Admin clear removes the lock and assignment and restores the same match to pending. The initial selection sets `users.firstSelectionAt` from the assignment’s server timestamp. Clear and reselection preserve it. Mentee feedback atomically changes the match decision and increments `users.feedbackActionCount` up to five while unselected.
 
 ### Compatibility and retirement
 
-- The existing production release still reads/writes legacy mentee metadata during overlap. The canonical ownership release makes `mentees` client read-only and leaves legacy records in place. It retains the separate directory, binding, invitation history and shared-profile dependencies until their own cutover.
-- The V2 importer still checks historical mentee records for identity and existing match aliases for stable IDs. Trusted account isolation still checks the legacy mentor/mentee collision and TEST match aliases. The old UID repair refuses canonical records. Retain historical recovery tools for their original source format.
-- After dependency verification, archive and retire `mentors`, `mentees`, `adminMentors`, `mentorBindings`, `mentorInvitations`, `mentorSharedProfiles`, and `menteeSharedMentorProfiles`. Use `users.email` and canonical names/cohort in place of the duplicated profile and directory fields. Replace `selectedMatchId` and `selectedMentorKey` with the canonical lock. Derive current rank and time from the referenced match and assignment after reconciling old values. Preserve any distinct historical evidence before retiring `selectedMentorRank` and `selectedAt`.
+- The four removed roots and two match aliases are recorded in the [retirement evidence](MIGRATION_PLAN.md#phase-3-retirement-evidence). V3 imports use canonical UIDs. V1 and historical migration readers do not establish present ownership.
+- Preserve original invitation receipts, both historical projection scopes and exact recipient disclosures. Their consumers and retirement conditions differ.
+
 - Keep mentor keys on active references, recommendation snapshots, assignment lifecycle summaries, first-event timestamps, and private history. Each has an active access, display, or historical purpose. See the [cutover sequence](FLOWS.md#approved-cutover-plan).
 
 ## Excel V2 contract
@@ -120,11 +120,21 @@ Source workbook `~/Downloads/cohort_t_matches_v2.xlsx`. Header names and order b
 The admin dashboard reads mentor email from `users/{mentorUid}.email` and display names from exact `mentorProfiles/{mentorUid}` reads. Admins can read complete mentor user documents under the same role-based policy used for mentees. Participants can read their own user document. Counterpart contact still requires the existing assignment-scoped disclosure. Invitation rules validate the recipient against the mentor user and the assignment key. V2 import provisions canonical mentor records. Preserve old directory and binding records for compatibility and recovery.
 
 
-## V3 candidate access and storage
+## V3 access and storage
 
 - `matches/{matchId}` stores the pair, ranking, score, timestamp, decision and safe recommendation snapshot. New directional details are stored only at `matches/{matchId}/menteeView/details` or `mentorView/details`, with optional localized string arrays `reasonsEn`, `reasonsHe`, `matchedAreasEn` and `matchedAreasHe`.
 - `mentorAssignments/{mentorKey}` retains existing identity and delivery fields. V3 adds `accessState` (`approved` or `revoked`), `accessChangedAt`, `accessChangedBy`, and `accessFor` containing `menteeUid`, `mentorUid`, `matchId` and exact `assignedAt`. Absence is pending. Approval is bound to that exact assignment.
 - `menteeProfiles` and `mentorProfiles` include approved person-level `email` and `phone`. An assigned counterpart can read the full allowlisted document only after approval. Recommendation lookups grant zero full-profile access. Historical recipient disclosures can still supply pair-specific contact.
-- Raw intake stays trusted-only. Legacy profile and recommendation-lookup documents remain historical data. Match root legacy fields remain during the transition and new V3 imports never put directional content there.
+- Raw intake stays trusted-only. Audit any remaining historical projections and aliases separately. V3 imports keep directional content off the match root.
+
+### Remaining V3 dependencies
+
+- The local mentee and admin readers discard root `reasons` and `matchedAreas` before caching or displaying a match. Both use only `menteeView/details` for directional content. A missing document or language yields empty arrays. Read failures still propagate. The mentor portal continues to use `mentorView/details`. Historical migration and recovery comparisons remain available. Verify deployment and parity before retiring any stored fields.
+- `production-test-pair.mjs` omits both root detail maps on creation. Retries and cleanup also accept the previous exact fixture with both maps empty. Populated or partially changed maps still block the operation. The recommendation lookup remains a separate dependency. External-reference checks still include historical invitations and shared projections.
+- Admin match removal deletes only the root. Clearing an assignment deletes its root. Child views and disclosures can survive. Before reusing a match ID, review surviving details against the original pair. The V3 importer checks proposed fields and fills missing values. It does not establish provenance of every pre-existing descendant.
+- Approval checks `users.selection`. Subsequent `approvedPair` reads check role ownership, approval and the selected match without rechecking that lock. Review any drift between these records before relying on the approval. The dashboard can also fall back to the user lock when an assignment lacks a match ID.
+- Selection code and rules tolerate a missing mentor UID on a historical recommendation. Such an assignment cannot establish an approved V3 pair. Treat missing ownership as a hold.
+- `firestore.rules` and `mentor-invitations.mjs` retain original receipt checks for resend ancestry and ID collisions. The worker also checks unresolved legacy dispatches. The typed history copy alone is insufficient.
+- `counterpart-profile.ts` reads canonical profiles, mentor-facing details and exact recipient contact disclosures. `publish-assignment-profile.mjs` retains a historical projection comparison. Its historical publication mode is emulator-only. Keep original evidence until deployed consumers, parity, consent and recovery are verified.
 
 The [Excel V3 contract](EXCEL_V3.md) supersedes the historical V2 worksheet contract for production imports.

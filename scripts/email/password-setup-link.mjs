@@ -46,14 +46,13 @@ export function assertLiveTestDocuments(role, profile, email) {
 
 export async function assertLiveTestIsolation(db, email) {
   const uid = liveTestUid;
-  const [role, profile, matches, legacyMatches, assignments] = await Promise.all([
+  const [role, profile, matches, assignments] = await Promise.all([
     db.doc(`users/${uid}`).get(),
     db.doc(`menteeProfiles/${uid}`).get(),
     db.collection('matches').where('menteeUid', '==', uid).limit(1).get(),
-    db.collection('matches').where('menteeId', '==', uid).limit(1).get(),
     db.collection('mentorAssignments').where('menteeUid', '==', uid).limit(1).get()
   ]);
-  if (!matches.empty || !legacyMatches.empty || !assignments.empty) {
+  if (!matches.empty || !assignments.empty) {
     throw new Error('The dedicated test account has application data.');
   }
   assertLiveTestDocuments(role, profile, email);

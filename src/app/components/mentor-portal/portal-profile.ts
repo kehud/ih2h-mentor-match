@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, inject, input } from '@angular/core';
+import { Component, inject, input, ChangeDetectionStrategy } from '@angular/core';
 import { LanguageService } from '../../services/language.service';
 
 @Component({
@@ -43,6 +43,7 @@ import { LanguageService } from '../../services/language.service';
       </div>
     </ng-template>
   `,
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./portal-card.scss', './portal-tags.scss', './portal-profile.scss']
 })
 export class PortalProfileComponent {

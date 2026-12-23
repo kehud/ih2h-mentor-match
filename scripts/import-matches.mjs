@@ -212,15 +212,12 @@ async function importMentee(db, group, user, dryRun) {
     }
 
     const existingById = new Map(existing.docs.map(doc => [doc.id, doc]));
-    const incoming = [...group.rows.values()].map(({ candidate: { match, mentor } }) => {
+    const incoming = [...group.rows.values()].map(({ candidate: { match } }) => {
       const ref = matches.doc(digest(JSON.stringify([uid, match.mentorKey])));
       const stored = existingById.get(ref.id);
       existingById.delete(ref.id);
-      return { ref, stored, data: { ...match, menteeId: uid }, mentor };
+      return { ref, stored, data: { ...match, menteeId: uid } };
     });
-    const mentorDocs = await transaction.getAll(
-      ...incoming.map(({ data }) => db.doc(`adminMentors/${data.mentorKey}`))
-    );
     changes.deletedMatches = existingById.size;
 
     if (!dryRun) {
@@ -236,9 +233,7 @@ async function importMentee(db, group, user, dryRun) {
       for (const doc of existingById.values()) transaction.delete(doc.ref);
     }
 
-    for (const [index, { ref, stored, data, mentor }] of incoming.entries()) {
-      const mentorDoc = mentorDocs[index];
-      if (!dryRun && !mentorDoc.exists) transaction.create(mentorDoc.ref, mentor);
+    for (const { ref, stored, data } of incoming) {
       if (!stored) {
         changes.addedMatches++;
         if (!dryRun) transaction.create(ref, data);
@@ -372,7 +367,7 @@ async function main() {
   if (files.length !== 1 || args.some(arg => arg.startsWith('--') && !['--dry-run', '--live'].includes(arg))) {
     throw new Error('Usage: npm run import-matches -- <workbook.xlsx> [--dry-run] [--live]');
   }
-  if (live && !dryRun) throw new Error('V1 live writes are disabled during migration. Use import-v2.');
+  if (live) throw new Error('V1 is retired on production. Use the canonical V2 importer.');
   if (!secret) throw new Error('MENTOR_KEY_SECRET is required');
   const options = { input: files[0], secret, dryRun };
   const connected = !dryRun || live ||

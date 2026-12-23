@@ -14,12 +14,11 @@ try {
   const db = getFirestore(app);
   const accounts = new Map((await authInventory(getAuth(app))).map(account => [account.uid, account]));
   const report = await db.runTransaction(async tx => {
-    const [users, assignments, matches, directory] = await Promise.all(
-      ['users', 'mentorAssignments', 'matches', 'adminMentors'].map(name => tx.get(db.collection(name)))
+    const [users, assignments, matches] = await Promise.all(
+      ['users', 'mentorAssignments', 'matches'].map(name => tx.get(db.collection(name)))
     );
     const roles = new Map(users.docs.map(doc => [doc.id, doc.data()]));
     const matchesById = new Map(matches.docs.map(doc => [doc.id, doc.data()]));
-    const displayEmails = new Map(directory.docs.map(doc => [doc.id, doc.get('mentorEmail')]));
     const owners = new Map();
     for (const [uid, role] of roles) {
       if (role.role !== 'mentor') continue;
@@ -42,9 +41,6 @@ try {
           || owners.get(doc.id)?.length !== 1 || !account || typeof mentor.email !== 'string'
           || !mentorIdentityCompatible(account, mentor.email)) {
         holds.push({ path: doc.ref.path, reason: 'Mentor UID, key or provisioned Auth identity needs reconciliation' });
-      }
-      if (typeof mentor?.email !== 'string' || displayEmails.get(doc.id) !== mentor.email) {
-        holds.push({ path: doc.ref.path, reason: 'Directory display address needs reconciliation with the canonical email' });
       }
       if (!(assignedAt instanceof Timestamp) || mentee?.role !== 'mentee'
           || mentee.selection?.matchId !== matchId || mentee.selection?.mentorKey !== doc.id

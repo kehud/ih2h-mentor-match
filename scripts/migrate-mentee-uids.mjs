@@ -1,18 +1,17 @@
 /**
- * One-time Auth UID repair. Run from the repository root; dry-run is the default.
- * Credentials: GOOGLE_APPLICATION_CREDENTIALS or the existing private service account.
- * Pause application writes during migration. Each email is an atomic transaction;
+ * Historical Auth UID repair for isolated emulators. Dry run is the default.
+ * Each email is an atomic transaction;
  * failures stop the run, and already committed emails are safe to rerun.
  * Existing destination documents must be identical; conflicting data is never overwritten.
  * Subcollections are not migrated: sources with subcollections are refused.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { cert, initializeApp, deleteApp } from 'firebase-admin/app';
+import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
+import { initializeScriptFirebase } from './firebase-script-utils.mjs';
 
 const normalize = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
 
@@ -115,12 +114,11 @@ export async function migrate(db, auth, apply = false) {
 
 async function main() {
   const args = process.argv.slice(2);
-  if (args.some(arg => arg !== '--apply')) throw new Error('Usage: node scripts/migrate-mentee-uids.mjs [--apply]');
-  const credentialPath = path.resolve(process.env.GOOGLE_APPLICATION_CREDENTIALS ||
-    'private/mentor-mentee-mvp-firebase-adminsdk-fbsvc-8d1faf26c9.json');
-  const serviceAccount = JSON.parse(fs.readFileSync(credentialPath, 'utf8'));
-  const app = initializeApp({ credential: cert(serviceAccount), projectId: serviceAccount.project_id });
-  console.log(`Project: ${serviceAccount.project_id}; mode: ${args.includes('--apply') ? 'APPLY' : 'DRY RUN'}`);
+  if (!args.includes('--emulator') || args.some(arg => !['--emulator', '--apply'].includes(arg))) {
+    throw new Error('Usage: node scripts/migrate-mentee-uids.mjs --emulator [--apply]');
+  }
+  const { app, target } = initializeScriptFirebase({ live: false, requireFirestore: true, demoProject: 'demo-uid-repair' });
+  console.log(`Project: ${target}; mode: ${args.includes('--apply') ? 'APPLY' : 'DRY RUN'}`);
   try {
     await migrate(getFirestore(app), getAuth(app), args.includes('--apply'));
   } finally {

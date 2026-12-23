@@ -1,6 +1,24 @@
 # Operational flows and migration runbook
 
-See [System design](SYSTEM_DESIGN.md), [Database schema](DATABASE_SCHEMA.md), and [Business logic](BUSINESS_LOGIC.md). This runbook covers read-only recovery and the separately gated migration executor. The executor has not been run.
+V3 is deployed. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [open checks](../BACKLOG.md#v3-security-and-maintenance).
+
+See [System design](SYSTEM_DESIGN.md), [Database schema](DATABASE_SCHEMA.md), and [Business logic](BUSINESS_LOGIC.md). This runbook covers read-only recovery and the separately gated migration executor.
+
+## Phase 3 read-only audit
+
+Run once from the repository root with authorized Firestore and Auth read access. The live target must be `mentor-mentee-mvp` with both emulator hosts unset. The script uses the existing local credential configuration. It rejects other live projects and accepts no write mode.
+
+```sh
+node scripts/audit-firestore-legacy.mjs --live --integrity --max-documents 2000 --max-operations 5000
+```
+
+This recursively lists collections, batches document reads and lists Auth accounts separately. It incurs reads. Limits count listed references and Firestore SDK calls, excluding internal pagination and Auth pages. They are not billing caps. Integrity and V3 parity reuse the same Firestore inventory. Avoid overlapping scans during initial review.
+
+The script prints a private JSON path on stdout and aggregate counts on stderr. Keep the owner-only file under `private/architecture-migration/`. Share only aggregate counts. Review `integrity.retirement` for six zeros, `evidence` for current cardinalities, `counts` and `findings` for anomalies, `comparisons` for identity conflicts, and `collections` for unclassified paths and fields. Duplicate counts count affected records. Pseudonyms are local to one report. Successful exit means report creation, not retirement clearance.
+
+Compare against [archived evidence](MIGRATION_PLAN.md#phase-3-retirement-evidence). Missing parents, pending approvals and historical disclosures require context. Confirm any inconsistency against concurrent changes before proposing repairs. The inventory cannot prove consent, password validity, live rules behavior, delivery or deployed consumer retirement.
+
+The following rollout and cleanup procedures are historical references outside this audit.
 
 ## Current and target flows
 
@@ -83,7 +101,6 @@ script has no apply mode and never provisions accounts or changes Firebase.
 
 ```sh
 node scripts/migration-recovery.mjs --live --backup
-node scripts/migration-recovery.mjs --live --dry-run --workbook "$HOME/Downloads/cohort_t_matches_v2.xlsx"
 ```
 
 - Both commands write sensitive output only under the existing gitignored
@@ -156,6 +173,59 @@ Mentee and admin clients select using the same three records: the UID-owned matc
 
 Pause approval and the invitation worker. With a fresh recovery backup, run `node scripts/audit-mentor-invitation-cutover.mjs --live`. The read-only audit lists assignments whose canonical UID, mentor key, Auth account, match or selection needs review. Resolve every hold before rollout. Provision missing mentors through trusted V2 import and verify the existing match and assignment IDs and timestamps. Review any inconsistent references in place under separate authorization. Keep queued work and original receipts for reconciliation. Switch the approval rules, admin client and worker together, and resume dispatch only after a fresh audit returns zero holds. Retain the display directory and legacy migration and recovery inputs through the rollback window.
 
+The canonical admin directory requires the rules release that authorizes admin reads of mentor users. Verify the rules before enabling the dashboard and retire the old importer only after the canonical dashboard is serving operators. During verification, check admin email visibility and denial of reads by other participants. Retain existing directory records through rollback. Any mentor provisioned solely through the canonical importer during the release needs directory reconciliation before restoring an older dashboard.
+
+### Retire the legacy admin mentor directory
+
+Run the read-only comparison with `node scripts/retire-admin-mentors.mjs --live --audit`. It checks the canonical mentor key, Auth identity, profile UID, email and display name. Review differing values, unmapped fields, missing records and descendants before approving deletion. The report identifies affected records without listing names or addresses.
+
+Confirm the deployed dashboard reads canonical user and profile records before releasing rules that deny client access to the legacy directory. Confirm operators and scheduled jobs use the updated fixture and import scripts. Historical migration and recovery still need archived directory inputs. Keep an owner-only recovery archive and record the compatible release before proceeding. Pause all writers, including trusted tools, for the backup, preview and cleanup. A pause is necessary because Auth and subcollection discovery are outside the Firestore delete transaction.
+
+```sh
+node scripts/migration-recovery.mjs --live --backup
+node scripts/retire-admin-mentors.mjs --live --dry-run --backup "$BACKUP"
+```
+
+Set `BACKUP` to the freshly printed backup directory. The cleanup preview verifies both file checksums and contents for the affected Firestore records, matches Auth identities, and issues a confirmation hash only when there are zero holds. Apply requires separate approval and the same backup and hash. It rechecks the data and deletes only the verified top-level directory documents in one transaction. Re-run the audit afterward and verify zero directory documents.
+
+```sh
+node scripts/retire-admin-mentors.mjs --live --apply --backup "$BACKUP" --confirm "$APPROVED_SHA256" --writers-paused --consumers-retired
+```
+
+### Review remaining legacy collections
+
+Use the [Phase 3 audit](#phase-3-read-only-audit) first. The older scoped audits in `retire-legacy-firestore.mjs`, `retire-admin-mentors.mjs` and `audit-mentor-invitation-cutover.mjs` overlap this inventory. Reserve them for specific discrepancies. The invitation audit may expose raw paths and UIDs. Keep its output private.
+
+For an eligible scope, pause writers, record deployed versions, check deployed consumers and retain a recoverable archive. Create a fresh backup with `node scripts/migration-recovery.mjs --live --backup`, then run the selected scope with `--live --dry-run --scope "$SCOPE" --backup "$BACKUP"`. Eligible scopes are `mentees`, `mentorBindings`, and `matches`. The matches scope removes only verified `menteeId` and `mentorId` aliases. Apply requires separate approval, the same backup, and `--live --apply --scope "$SCOPE" --backup "$BACKUP" --confirm "$APPROVED_SHA256" --writers-paused --consumers-retired`. Keep legacy archives for the historical planner and rollback. Verify scoped results against the backup and re-run canonical access, assignment and invitation checks before reopening writers.
+
+Rehearse the `mentees` and `mentorBindings` restore from a protected backup on a fresh loopback emulator. The rehearsal verifies both export checksums and compares each restored document's path and typed contents. Firestore assigns fresh system creation and update times. The rehearsal preserves timestamps stored in document fields. Auth metadata is verified as an archive file. Auth accounts and credentials remain outside the restore.
+
+```sh
+firebase emulators:exec --only auth,firestore --project demo-legacy-restore \
+  'node scripts/rehearse-legacy-restore.mjs --emulator --backup "$BACKUP"'
+```
+
+Export `BACKUP` before running the command. Keep the emulator on loopback and its storage ephemeral. Run historical V1, UID repair, additive planning and execution, cutover, and metadata backfill only against isolated emulators. Live backup remains available and recursively archives the collections that are present. The retirement audit and guarded cleanup are the production verification and removal paths for the retired collections.
+
+### Retire historical mentor IDs and match aliases
+
+Rehearse the first backup with `--historical-mentors` on the isolated restore command. It verifies the archived mentor documents and complete match payloads carrying aliases. Keep this first backup permanently as the source of the legacy ID, status and match associations. Canonical roles and assignments continue to use `mentorUid` and `mentorKey`. Legacy status remains archive evidence.
+
+Audit canonical match ownership before switching TEST and operator tools to canonical queries. Verify deployed clients and pause all writers. With a fresh verified backup, preview `--live --dry-run --scope matches --backup "$BACKUP" --archive-historical`. Review every reported historical alias. Require a unique canonical pair, no identity collision, and agreement between the selected match, lock and assignment where applicable. Separately approve apply with the same flags, the match-scoped confirmation, and both writer and consumer attestations. The operation updates only the two alias fields.
+
+After verifying match contents against the first backup, take a new backup. Preview `--live --dry-run --scope mentors --backup "$BACKUP" --archive-historical`. The script holds unknown fields and any mentor document that still has a match alias reference. Separately approve the mentor cleanup with its own confirmation hash. Retain both backups.
+
+### Verify shared-profile parity before retirement
+
+Run `node scripts/retire-legacy-firestore.mjs --live --audit` for assignment-specific field parity. The audit checks canonical profile ownership and allowed fields, selected match identity, and recipient disclosures. Compare the reports for both directions and review historical projections separately. Canonical parity in the report establishes evidence for the next code change. It does not authorize deletion.
+
+V3 uses the exact audience view for directional content. The portal reads approved canonical profiles and may fall back to exact recipient disclosures for contact. It does not directly read the old shared projections. Keep both projection scopes blocked pending parity, consent, recovery and deployed-consumer evidence. Invitation approval and dispatch require the approved assignment, with separate checks on delivery history.
+
+For a missing canonical mentee profile field, preview single-UID enrichment with `--parity-mentor-key "$MENTOR_KEY"`. This mode verifies the exact selected assignment and compares approved legacy text with the verified workbook and intake. It fills absent fields only and holds mismatches and existing populated values. Localized workbook lists are compared as newline-separated text. Confirm only the reviewed preview. Use the disclosure-only preview separately for shared interests. An existing disclosure from a different assignment instance blocks publication. A current disclosure receives only absent interest fields, preserving the existing approval timestamp, contact and reasons.
+
+
 ### V3 verification and rollout
+
+The cutover sequence below is historical. Repeat verification in isolation.
 
 Reconcile legacy sources with the [V3 migration procedure](MIGRATION_PLAN.md#v3-cutover). The reviewed historical mentee profile has a one-time backfill for ten absent fields whose approved projection and stored intake agree. The backfill preserves both source records and leaves access approval to the admin. Verify Top-N recommendation behavior, independent admin approval, both portal views, revocation and resend in emulators. Pause writers and workers before production backup and migration. Coordinate Hosting, rules and worker changes under the write pause. Require explicit review of every existing selection before granting V3 access.

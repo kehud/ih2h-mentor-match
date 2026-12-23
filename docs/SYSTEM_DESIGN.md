@@ -1,10 +1,10 @@
 # MentorMatch system design
 
-The V3 candidate section at the end describes the current local implementation. Earlier sections retain rollout and recovery context.
+V3 is deployed. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [open checks](../BACKLOG.md#v3-security-and-maintenance).
 
-This is the living architecture reference for the Database Architecture & Migration initiative in [ROADMAP.md](../ROADMAP.md) and [BACKLOG.md](../BACKLOG.md). It distinguishes deployed behavior from the approved target direction. The [Database schema](DATABASE_SCHEMA.md) defines the approved final paths and access contract. Production data and rules are at the additive compatibility stage. See [Business logic](BUSINESS_LOGIC.md) for invariants and [Flows](FLOWS.md) for the migration runbook.
+This is the living architecture reference for the Database Architecture & Migration initiative in [ROADMAP.md](../ROADMAP.md) and [BACKLOG.md](../BACKLOG.md). It distinguishes deployed behavior from the approved target direction. The [Database schema](DATABASE_SCHEMA.md) defines the approved final paths and access contract. See [Business logic](BUSINESS_LOGIC.md) for invariants and [Flows](FLOWS.md) for the migration runbook.
 
-## Current architecture
+## Historical compatibility architecture
 
 - Angular serves the mentee, mentor, and admin experiences. Firebase Auth supplies account identity and credentials. Firestore supplies application roles, profiles, recommendations, assignments, and delivery state.
 - Mentees use Auth UID-based profiles. Mentor directory and assignment documents use an opaque mentor key. Mentor Auth UIDs are linked through a role record and a reverse binding.
@@ -15,11 +15,11 @@ The V2 importer writes canonical match ownership, role profiles and user metadat
 
 The compatibility app reads role profiles where authorized, retains legacy recommendation queries, and treats active assignment records as the relationship authority in both portals and admin. Optional bilingual counterpart fields come from approved assignment projections.
 
-## Approved target
+## Earlier migration target
 
 Retain seven business collections: `users`, `menteeProfiles`, `mentorProfiles`, `matches`, `mentorAssignments`, `privateIntake`, and `invitations`. Retain `passwordResetSessions` and `architectureMigrationJournal` for operations and recovery. Preserve Auth accounts, credentials, document identities, ranking, assignments, and historical evidence.
 
-Rules authorize direct canonical profile reads by verified recommendation or active assignment. Trusted local publication keeps consented contact and directional reasons in assignment-scoped recipient disclosures. Both legacy shared-profile readers remain available during overlap. UID-based enrichment works for assigned and unassigned profiles using the verified V2 workbook and standing audience approval, with one explicit confirmation per reviewed batch. Recommendations remain available to their owning mentee. Private intake and unpublished reasons stay behind trusted access. The [cutover plan](FLOWS.md#approved-cutover-plan) sequences the reader, writer, and rule changes before retirement.
+The earlier recommendation-based profile access model was superseded by [V3 matching](#v3-matching).
 
 ## Migration status
 
@@ -33,9 +33,9 @@ The live audit found 49 user records, 15 mentees and 15 canonical mentee profile
 The application, rules and current trusted workflows use Auth UID in `matches.menteeUid`, `users.selection` as the selection lock, and `mentorAssignments` for active relationship evidence. Name and cohort come from `menteeProfiles`. Owner/admin account metadata and the feedback counter live on `users`. Historical mentee fields remain in place for audit and rollback. See the [metadata backfill and rollout](MIGRATION_PLAN.md#canonical-mentee-ownership-release).
 
 
-The directory uses canonical profile names and admin-only reads of mentor user records for account email. Admins receive the whole mentor user document under the approved role policy. Participants still use the assignment disclosure boundary for counterpart contact. Invitation authorization and dispatch use the canonical mentor UID, role, key and email. The V2 importer is the trusted provisioning path.
+The directory uses canonical profiles and authorized mentor user records. V3 imports use the [V3 workbook contract](EXCEL_V3.md). See [remaining dependencies](DATABASE_SCHEMA.md#remaining-v3-dependencies) for historical readers and writers.
 
 
-## V3 matching candidate
+## V3 matching
 
 Import provisions identities and safe recommendation snapshots. Participant detail views are exact Firestore documents with independent access rules. The mentee sees their recommendation and its reasons before selection. An administrator explicitly approves the exact selected pair before either participant can see their counterpart's canonical profile. The mentor gets only the approved assignment's mentor view. Revocation, clearing or changing the assignment instance closes counterpart access. Invitation delivery and connection evidence are independent of access approval. No composite indexes are needed for the existing owner query or the exact detail gets.

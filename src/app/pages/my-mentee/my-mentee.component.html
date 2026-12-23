@@ -17,7 +17,7 @@
             <p class="portal-summary">{{ hebrew ? 'מחזור' : 'Cohort' }} · <bdi>{{ mentee.cohort }}</bdi></p>
           }
           @if (mentee.languages?.length) {
-            <p class="portal-summary">{{ hebrew ? 'שפות' : 'Languages' }} · <bdi>{{ mentee.languages?.join(', ') }}</bdi></p>
+            <p class="portal-summary">{{ hebrew ? 'שפות' : 'Languages' }} · <bdi>{{ mentee.languages.join(', ') }}</bdi></p>
           }
           @if ((hebrew ? mentee.summaryHe || mentee.summaryEn : mentee.summaryEn || mentee.summaryHe); as overview) {
             <p class="mentor-bio portal-summary" dir="auto">{{ overview }}</p>

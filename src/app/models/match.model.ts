@@ -3,9 +3,7 @@ import type { AppLanguage } from '../services/language.service';
 export type LocalizedField<T> = Record<AppLanguage, T>;
 export type LegacyLocalizedField<T> = LocalizedField<T> | T;
 
-export interface Match {
-  id?: string;
-
+interface MatchFields {
   menteeUid: string;
   menteeId?: string;
   mentorUid?: string;
@@ -19,16 +17,29 @@ export interface Match {
   mentorProfessionalBackground: LegacyLocalizedField<string>;
 
   mentorInterests: LegacyLocalizedField<string[]>;
-  reasons: LegacyLocalizedField<string[]>;
-  matchedAreas: LegacyLocalizedField<string[]>;
 
   decision: 'pending' | 'liked' | 'passed' | 'selected';
 
   generatedAt: unknown;
 }
 
+export interface StoredMatch extends MatchFields {
+  id: string;
+}
 
-export function matchBelongsTo(match: Partial<Pick<Match, 'menteeUid'>>, uid: string): boolean {
+export interface Match extends MatchFields {
+  id?: string;
+  reasons: LegacyLocalizedField<string[]>;
+  matchedAreas: LegacyLocalizedField<string[]>;
+}
+
+// Keep historical directional fields out of the cache and the displayed match.
+export function readMatchRoot(id: string, data: Record<string, unknown>): StoredMatch {
+  const { reasons: _reasons, matchedAreas: _areas, ...fields } = data;
+  return { ...fields, id } as StoredMatch;
+}
+
+export function matchBelongsTo(match: Partial<Pick<MatchFields, 'menteeUid'>>, uid: string): boolean {
   return typeof match.menteeUid === 'string' && match.menteeUid === uid;
 }
 

@@ -51,6 +51,8 @@ describe('Password setup handoff', () => {
         : new Response(JSON.stringify({ requestType: 'PASSWORD_RESET', email }), { status: 200 });
     });
 
+    // Keep Firebase heartbeat storage in memory too, so IndexedDB cannot outlive the app.
+    spyOnProperty(window, 'indexedDB', 'get').and.stub();
     app = initializeApp({ apiKey: 'emulator-key' }, 'password-setup-spec');
     auth = initializeAuth(app, { persistence: inMemoryPersistence });
     connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
@@ -80,6 +82,7 @@ describe('Password setup handoff', () => {
     else localStorage.setItem(languageKey, originalLanguage);
     document.documentElement.dir = originalDirection;
     document.documentElement.lang = originalDocumentLanguage;
+    fixture?.destroy();
     await deleteApp(app);
   });
 

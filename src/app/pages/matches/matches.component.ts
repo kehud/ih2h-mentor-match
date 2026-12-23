@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, DestroyRef, Directive, ElementRef, inject, signal, viewChild } from '@angular/core';
+import { AfterViewInit, Component, DestroyRef, Directive, ElementRef, inject, signal, viewChild, ChangeDetectionStrategy } from '@angular/core';
 import { AsyncPipe, NgTemplateOutlet } from '@angular/common';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -49,7 +49,16 @@ class MentorModalDirective implements AfterViewInit {
   standalone: true,
   imports: [AsyncPipe, NgTemplateOutlet, PortalContactComponent, PortalLoadingOverlayComponent, PortalHeaderComponent, PortalProfileComponent, SelectedProfileLayoutComponent, MentorModalDirective],
   templateUrl: './matches.component.html',
-  styleUrls: ['../../components/mentor-portal/portal-page.scss', '../../components/mentor-portal/portal-tags.scss', './matches.component.scss', './my-mentor.scss']
+  changeDetection: ChangeDetectionStrategy.Eager,
+  styleUrls: [
+    '../../components/mentor-portal/portal-page.scss',
+    '../../components/mentor-portal/portal-tags.scss',
+    './matches.component.scss',
+    './match-details.scss',
+    './match-actions.scss',
+    './match-mobile.scss',
+    './my-mentor.scss'
+  ]
 })
 export class MatchesComponent {
   private readonly matchesService = inject(MatchesService);

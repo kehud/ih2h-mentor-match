@@ -19,7 +19,7 @@ import {
   where
 } from 'firebase/firestore';
 
-import { Match, matchBelongsTo, matchDetails } from '../models/match.model';
+import { type Match, type StoredMatch, matchBelongsTo, matchDetails, readMatchRoot } from '../models/match.model';
 import type { MentorAssignment } from '../models/admin.model';
 
 type AssignmentAvailability = Pick<MentorAssignment, 'menteeUid' | 'mentorUid'>;
@@ -57,7 +57,7 @@ export class MatchesService {
   private readonly db = inject(Firestore);
 
   getMyMatches(): Observable<Match[]> {
-    return new Observable<Match[]>(subscriber => {
+    return new Observable<StoredMatch[]>(subscriber => {
       const { auth, db } = this;
 
       let unsubscribeMatches: (() => void) | null = null;
@@ -80,7 +80,7 @@ export class MatchesService {
         );
 
         const mentorAssignments = new Map<string, AssignmentAvailability | null>();
-        let currentMatches: Match[] = [];
+        let currentMatches: StoredMatch[] = [];
 
         const publishAvailableMatches = () => {
           // Wait for availability before publishing the ranked matches.
@@ -139,10 +139,7 @@ export class MatchesService {
           matchesQuery,
           snapshot => {
             currentMatches = snapshot.docs
-              .map(document => ({
-                ...document.data(),
-                id: document.id
-              } as Match))
+              .map(document => readMatchRoot(document.id, document.data()))
               .filter(match => matchBelongsTo(match, user.uid))
               .sort((a, b) => a.rank - b.rank);
 
@@ -165,9 +162,8 @@ export class MatchesService {
       switchMap(matches => from(Promise.all(matches
         .filter((match, index) => index < 3 || match.decision === 'selected')
         .map(async match => {
-          if (!match.id) return match;
           const snapshot = await getDocFromServer(doc(this.db, 'matches', match.id, 'menteeView', 'details'));
-          return snapshot.exists() ? { ...match, ...matchDetails(snapshot.data()) } : match;
+          return { ...match, ...matchDetails(snapshot.data()) };
         }))))
     );
   }
@@ -208,7 +204,7 @@ export class MatchesService {
 
         this.assertSelectionCanBeSaved(
           transaction,
-          matchSnapshot.data() as Partial<Match> | undefined,
+          matchSnapshot.data() as Partial<StoredMatch> | undefined,
           assignmentSnapshot.exists(),
           userSnapshot.get('firstSelectionAt'),
           user.uid,
@@ -269,8 +265,8 @@ export class MatchesService {
         transaction.get(matchRef),
         transaction.get(userRef)
       ]);
-      const storedMatch = matchSnapshot.data() as Partial<Match> | undefined;
-      if (!storedMatch || !matchBelongsTo(storedMatch as Match, user.uid) || !matchSnapshot.exists()) {
+      const storedMatch = matchSnapshot.data() as Partial<StoredMatch> | undefined;
+      if (!storedMatch || !matchBelongsTo(storedMatch, user.uid) || !matchSnapshot.exists()) {
         throw new Error('Match does not belong to the authenticated mentee.');
       }
 
@@ -301,7 +297,7 @@ export class MatchesService {
 
   private assertSelectionCanBeSaved(
     transaction: Transaction,
-    match: Partial<Match> | undefined,
+    match: Partial<StoredMatch> | undefined,
     assignmentExists: boolean,
     firstSelectionAt: unknown,
     menteeUid: string,
@@ -311,7 +307,7 @@ export class MatchesService {
     assignmentRef: ReturnType<typeof doc>,
     userRef: ReturnType<typeof doc>
   ): void {
-    if (!match || !matchBelongsTo(match as Match, menteeUid) || !match.mentorKey) {
+    if (!match || !matchBelongsTo(match, menteeUid) || !match.mentorKey) {
       throw new Error('Match does not belong to the authenticated mentee.');
     }
 

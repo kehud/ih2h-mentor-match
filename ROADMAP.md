@@ -28,7 +28,7 @@ Support mentors and mentees after matching. Capture useful signals through light
 | F-014 | Weekly Digest | Summarize relevant relationship activity and next steps for approved recipients. |
 | F-015 | Continuous Learning | Use reviewed outcome patterns to propose improvements to the program. |
 
-The canonical mentee ownership release is implemented locally. Production rollout requires the guarded metadata backfill and coordinated client, rules, and worker release. Legacy retirement follows reconciliation and separate approval. [Migration plan](docs/MIGRATION_PLAN.md#canonical-mentee-ownership-release)
+Complete the [maintenance sequence](BACKLOG.md#v3-security-and-maintenance) before resuming the 15 approved Mentor Platform 2.0 features.
 
 ### Mentor Portal MVP Phase 1
 
@@ -53,7 +53,7 @@ confirmation. Track successful delivery and follow-up per assignment.
 
 ### Database Architecture & Migration
 
-The approved end state retains seven business collections and the reset and migration journals. The additive migration is applied. Pending work includes rollout of approved direct-profile reads and assignment disclosures, canonical selection locks and recommendation visibility, trusted publisher and invitation-tool cutover, and verified legacy retirement. No hosted profile endpoint is planned. See the [cutover plan](docs/FLOWS.md#approved-cutover-plan).
+V3 is deployed. Four legacy collections and 75 legacy fields were removed. Remaining ownership, importer and security checks are open. The earlier migration objectives below provide historical context.
 
 Move mentors and mentees toward symmetric profiles keyed by their Firebase
 Auth UIDs. Make the assignment the source of truth for the active
@@ -87,4 +87,4 @@ See the [backlog](BACKLOG.md) for acceptance criteria, dependencies, relationshi
 
 ### V3 assignment approval
 
-The local V3 candidate separates recommendation snapshots, audience-specific match details and approved profile access. Production rollout is pending reconciliation and verification. [V3 migration](docs/MIGRATION_PLAN.md#v3-cutover)
+Deployed V3 separates recommendation snapshots, audience-specific details and explicit assignment approval. See the [V3 access contract](docs/DATABASE_SCHEMA.md#v3-access-and-storage).

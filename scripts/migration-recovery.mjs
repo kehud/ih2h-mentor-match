@@ -525,6 +525,7 @@ async function main() {
       || Boolean(values.workbook) !== Boolean(values['dry-run'])) {
     throw new Error('Usage: node scripts/migration-recovery.mjs (--live | --emulator) (--backup | --dry-run --workbook PATH)');
   }
+  if (values.live && !values.backup) throw new Error('Historical workbook planning is emulator-only. Live recovery supports backup.');
   const bytes = values.workbook ? readFileSync(values.workbook) : null;
   const workbook = bytes && readMigrationWorkbook(bytes);
   const { app, target } = initializeScriptFirebase({ live: values.live, requireFirestore: true, demoProject: 'demo-mentor-import' });

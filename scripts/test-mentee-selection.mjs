@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import ts from 'typescript';
+import { firstValueFrom, timeout } from 'rxjs';
 
 let environment, temporaryDirectory, selection;
 const injectors = [];
@@ -65,13 +66,43 @@ function openClient(uid) {
   const firestore = environment.authenticatedContext(uid).firestore();
   const db = firestore._delegate ?? firestore;
   const injector = createEnvironmentInjector([
-    { provide: Auth, useValue: { currentUser: { uid } } },
+    { provide: Auth, useValue: {
+      currentUser: { uid },
+      onAuthStateChanged(next) {
+        next(this.currentUser);
+        return () => {};
+      }
+    } },
     { provide: Firestore, useValue: db }
   ], null);
   injectors.push(injector);
   const service = runInInjectionContext(injector, () => new selection.MatchesService());
   return { db, service };
 }
+
+test('mentee reads only the mentee view and keeps selected matches with missing details', async () => {
+  await environment.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    const batch = writeBatch(db);
+    const legacy = { reasons: { en: ['legacy'] }, matchedAreas: { he: ['ישן'] } };
+    batch.set(doc(db, 'matches/a-first'), { ...legacy, decision: 'selected' }, { merge: true });
+    batch.set(doc(db, 'users', uidA), { selection: { matchId: firstMatch.id, mentorKey: firstMatch.mentorKey } }, { merge: true });
+    batch.set(doc(db, 'mentorAssignments/mentor-1'), { menteeUid: uidA, matchId: firstMatch.id, assignedAt: new Date(1000) });
+    batch.set(doc(db, 'matches/a-first/mentorView/details'), { reasonsEn: ['mentor only'] });
+    batch.set(doc(db, 'matches/a-second'), legacy, { merge: true });
+    batch.set(doc(db, 'matches/a-second/menteeView/details'), {
+      reasonsEn: ['Experience'], reasonsHe: ['ניסיון'], matchedAreasEn: ['Career']
+    });
+    await batch.commit();
+  });
+  const { service } = openClient(uidA);
+  const matches = await firstValueFrom(service.getMyMatches().pipe(timeout(10000)));
+  assert.deepEqual(matches.map(match => [match.id, match.decision]), [['a-first', 'selected'], ['a-second', 'pending']]);
+  assert.deepEqual(matches[0].reasons, { en: [], he: [] });
+  assert.deepEqual(matches[0].matchedAreas, { en: [], he: [] });
+  assert.deepEqual(matches[1].reasons, { en: ['Experience'], he: ['ניסיון'] });
+  assert.deepEqual(matches[1].matchedAreas, { en: ['Career'], he: [] });
+});
 
 test('concurrent tabs choosing different mentors get one save and an already-selected error', async () => {
   const firstTab = openClient(uidA);

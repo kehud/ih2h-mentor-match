@@ -1,4 +1,5 @@
-import { Firestore, Timestamp, doc, onSnapshot } from '@angular/fire/firestore';
+import { Firestore } from '@angular/fire/firestore';
+import { Timestamp, doc, onSnapshot } from 'firebase/firestore';
 import { Observable, combineLatest, map, of } from 'rxjs';
 import { sharedProfileFields } from '../models/shared-mentee-profile.model';
 

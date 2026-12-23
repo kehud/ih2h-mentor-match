@@ -1,4 +1,4 @@
-import { Component, computed, inject, input } from '@angular/core';
+import { Component, computed, inject, input, ChangeDetectionStrategy } from '@angular/core';
 import { LanguageService } from '../../services/language.service';
 import { normalizeSharedEmail, normalizeSharedPhone } from '../../models/shared-mentee-profile.model';
 
@@ -29,6 +29,7 @@ import { normalizeSharedEmail, normalizeSharedPhone } from '../../models/shared-
       </div>
     }
   `,
+  changeDetection: ChangeDetectionStrategy.Eager,
   styles: [`
     .shared-contact { display: flex; flex-wrap: wrap; gap: 12px 16px; overflow-wrap: anywhere; }
     .actions-only { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }

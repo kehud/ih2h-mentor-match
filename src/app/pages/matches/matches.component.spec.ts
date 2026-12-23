@@ -229,6 +229,17 @@ describe('MatchesComponent mentor selection', () => {
     }
   }));
 
+  it('updates translated reasons without replacing the list items', fakeAsync(() => {
+    matches[0].reasons = { en: ['Shared experience'], he: ['ניסיון משותף'] };
+    render();
+    const reason = dashboard.querySelector('.reasons-section li')!;
+    expect(reason.textContent).toContain('Shared experience');
+    TestBed.inject(LanguageService).setLanguage('he');
+    fixture.detectChanges();
+    expect(dashboard.querySelector('.reasons-section li')).toBe(reason);
+    expect(reason.textContent).toContain('ניסיון משותף');
+  }));
+
   it('names the mentor in an opaque confirmation dialog and can cancel without submitting', fakeAsync(() => {
     render();
     openConfirmation();

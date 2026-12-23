@@ -1,11 +1,12 @@
 import { DOCUMENT, Location } from '@angular/common';
-import { Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, signal, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { Auth } from '@angular/fire/auth';
 import {
-  Auth, confirmPasswordReset, sendPasswordResetEmail,
+  confirmPasswordReset, sendPasswordResetEmail,
   signOut, verifyPasswordResetCode
-} from '@angular/fire/auth';
+} from 'firebase/auth';
 import { LanguageService } from '../../services/language.service';
 import { passwordChecks, readPasswordAction } from './password-action';
 
@@ -24,6 +25,7 @@ function codeIsInvalid(error: unknown) {
   selector: 'app-password-setup',
   imports: [FormsModule, RouterLink],
   templateUrl: './password-setup.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['../login/login.component.scss', './password-setup.component.scss']
 })
 export class PasswordSetupComponent implements OnInit {

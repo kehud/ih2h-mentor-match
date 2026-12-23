@@ -104,6 +104,7 @@ async function main() {
       || (confirm && !/^[a-f0-9]{64}$/.test(confirm))) {
     throw new Error('Usage: node scripts/migration-mentee-metadata.mjs (--live|--emulator) (--dry-run|--confirm <sha256>)');
   }
+  if (live) throw new Error('The legacy metadata backfill is emulator-only. Use the retirement audit for live verification.');
   const { app, target } = initializeScriptFirebase({
     live, requireFirestore: true, demoProject: 'demo-mentee-metadata'
   });

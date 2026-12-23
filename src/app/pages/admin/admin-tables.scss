@@ -1,0 +1,43 @@
+.table-scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: start; }
+th { padding: 13px 22px; color: #53637b; background: #f8fafb; font-size: 12px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+td { padding: 15px 22px; border-top: 1px solid #edf0f3; color: #334966; font-size: 14px; vertical-align: middle; }
+.status { padding: 5px 9px; border-radius: 999px; color: #165b40; background: #eaf4ee; font-size: 12px; font-weight: 800; text-transform: capitalize; }
+.status.waiting { color: #76613b; background: #f6f2e9; }
+.status.assigned { color: #335879; background: #e9f0f6; }
+.cohort-overview { border-bottom: 1px solid #e4e9ee; }
+.cohort-table th[scope='row'] { text-transform: none; }
+.cohort-table :is(th, td) { padding-inline: clamp(6px, 1.4vw, 22px); overflow-wrap: anywhere; }
+.top-five-scroll { overflow-x: auto; }
+.top-five-table { min-width: 720px; }
+.top-five-state { padding: 12px 22px; }
+.data-table {
+  min-width: 640px;
+  table-layout: auto;
+  overflow-wrap: normal;
+
+  &.mentees-table { min-width: 900px; }
+  :is(th, td) { padding: 9px 12px; text-align: start; vertical-align: middle; }
+  td { height: 36px; }
+  :is(th, time, button, .status), td:last-child { white-space: nowrap; }
+  .status { display: inline-flex; align-items: center; }
+  td strong { color: #102b52; }
+  td:last-child { width: 1%; }
+  &.relationships-table td:last-child { width: 8rem; }
+  .refresh-button { min-height: 32px; padding-inline: 10px; }
+  button + button { margin-inline-start: 4px; }
+  .sort-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    cursor: pointer;
+  }
+}
+.invitation-follow-up { display: block; margin-top: 4px; color: #765018; }

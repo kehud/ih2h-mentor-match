@@ -1,13 +1,52 @@
 # Additive Firestore migration plan
 
-The [target schema and access contract](DATABASE_SCHEMA.md#target-schema-and-access-contract) defines path and field authority. The additive migration was applied on 4 December 2026. The direct-profile and invitation cutover was reported deployed on 9 December. The [canonical mentee ownership release](#canonical-mentee-ownership-release) and legacy retirement remain pending in production. The earlier plan and recovery procedures below are retained for audit and rollback.
+V3 is deployed. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [open checks](../BACKLOG.md#v3-security-and-maintenance).
 
+The [target schema and access contract](DATABASE_SCHEMA.md#target-schema-and-access-contract) defines path and field authority. The additive migration was applied on 4 December 2026. The direct-profile and invitation cutover was reported deployed on 9 December. See the [ownership rollout history](#canonical-mentee-ownership-release). The earlier plan and recovery procedures below are retained for audit and rollback.
+
+
+## Phase 3 retirement evidence
+
+Offline comparison of the private default-database archives for `mentor-mentee-mvp`. Both file checksums matched in all 13 completed manifests. Document paths and Auth UIDs were unique and counts matched each manifest. All 39 files had mode 0600. An empty directory without a manifest was excluded. These rolling exports establish observed changes between snapshots, not the exact operation times or current live state.
+
+| UTC archive interval in December 2026 | Observed change |
+| --- | --- |
+| 16th 17:05 to 17th 05:14 | `adminMentors` fell from 32 documents to zero. |
+| 17th 05:24 to 13:32 | `mentees` fell from 15 to zero and `mentorBindings` from 32 to zero. |
+| 17th 13:32 to 13:36 | 70 `matches.menteeId` and 5 `matches.mentorId` occurrences disappeared across 70 matches. All 71 match IDs and remaining typed payloads agreed. |
+| 17th 13:36 to 21st 07:30 | `mentors` fell from 9 to zero. |
+
+The four roots total 88 removed documents. The 75 fields were occurrences of two aliases. The 21 December 07:33 UTC archive still had none of these roots or aliases. Other records changed between some exports, so this comparison does not attribute unrelated writes to cleanup.
+
+### Archived integrity observations
+
+- The latest local archive contained 359 documents and 51 Auth accounts. User and Auth UID sets and normalized emails agreed. All 33 mentor and 16 mentee profiles matched role owners and embedded UIDs. No duplicate Auth emails, mentor keys, match UID pairs or per-mentee ranks were found.
+- All 72 matches linked to the expected owners. Eight selections, selected matches and assignments agreed, with distinct participants on each side. All eight lacked an access state in this snapshot. Absence means pending, never approval.
+- One private match reason had no parent intake document. Its document ID, mentor path and both UIDs matched the referenced match. Preserve it. All 71 historical recommendation lookups matched the referenced pairs.
+- 71 roots held `reasons` and `matchedAreas`. The 70 populated bilingual copies agreed with mentee views in both languages. One root held empty maps. No equivalent mentor-facing content may be inferred from these fields.
+- One sent `mentorInvitations` receipt matched the typed history and source path of its non-dispatchable copy. One `mentorSharedProfiles` projection matched the assignment instance. Its profile values including the composed name, contact fallback and mentor-facing text reconciled, but the archive did not establish V3 access approval. No reverse projection was present.
+
+### Directional field retirement status
+
+The 23 December production inventory counted 72 matches, 71 mentee views and two mentor views. Each root field occurred 71 times. The 70 populated bilingual copies had no reported mentee-view mismatch. One pair of empty maps supplied no content to compare. Mentor content has separate provenance and cannot be inferred from these counts.
+
+Local readers now ignore both root fields. Until deployment, older clients may still consume them. Keep the 142 occurrences and historical recovery readers intact. Before any separately approved retirement, verify deployed consumers, repeat parity against a fresh protected export and establish scoped recovery. Rolling back the local reader change requires no data rewrite while the original fields remain.
+
+### Recovery and retirement limits
+
+`migration-recovery.mjs` exports typed Firestore values and paginated Auth metadata separately. It cannot restore passwords or prove a consistent cross-service instant. Checksums verify file agreement with the local manifest. The stored rules hash identifies repository rules only.
+
+`retire-admin-mentors.mjs` and `retire-legacy-firestore.mjs` check project, database, owner-only files, a backup less than two hours old, checksums, counts, scoped evidence and a confirmation hash. Apply requires explicit writer-pause and consumer-retirement flags, no holds and at most 400 operations. These flags are operator assertions. Directory listing and Auth reads are outside the transaction. Both shared projections and original invitations remain blocked.
+
+`rehearse-legacy-restore.mjs` requires an empty dedicated loopback emulator and compares typed values after creation. Its scopes cover mentees and bindings, or historical mentors and alias-bearing matches. It does not cover the old admin directory, all descendants, shared projections, invitation history or Auth restoration. No restore was executed for this review. Require separate recovery evidence and approval before any deletion.
+
+See the [read-only audit](FLOWS.md#phase-3-read-only-audit) for current-state verification.
 
 ## Final cutover backfill
 
 The 6 December read-only run of `scripts/migration-cutover.mjs` found 78 additions and zero holds: 70 recommendation lookups, seven selection locks, and one recipient disclosure. The existing invitation history copy already reconciled. That plan is retained as historical evidence. Use the current ownership release procedure for the next production change. Review the private plan and audit recommendation snapshots for contact text. The backfill leaves identities, credentials, original matches and assignments, legacy profiles and job records untouched. It adds only agreed selection locks, recommendation lookups, approved recipient disclosures and missing non-dispatchable history copies. It does not publish private intake into canonical profiles. Use the separate [UID-based preview and confirmation workflow](FLOWS.md#enrich-a-canonical-profile-by-uid) for approved enrichment.
 
-- **Preview.** Run `node scripts/migration-cutover.mjs --live --dry-run` for a read-only production plan, or use `--emulator` with loopback Auth and Firestore. The owner-only plan contains source versions, additions and holds. Exit 2 means review is required. Keep the artifact private.
+- **Historical preview.** Run `node scripts/migration-cutover.mjs --emulator --dry-run` with loopback Auth and Firestore. The owner-only plan contains source versions, additions and holds. Exit 2 means review is required. Keep the artifact private.
 - **Apply.** Follow the [invitation gate](FLOWS.md#invitation-cutover-gate). Pause legacy and canonical approval and delivery, drain unresolved jobs, and capture a fresh backup using the recovery tool. Pass the generated `--plan` and original `--backup` with `--apply --confirm apply:<plan-hash> --workers-drained`. Live apply also requires `--verified-rules-sha256`. The tool matches backup versions, revalidates the plan in the transaction, and atomically writes the additions and receipt. Repeat apply reconciles the receipt and does not create duplicate records.
 - **Reconcile.** Run with `--reconcile --plan <file>` against the same target. The command verifies the receipt, exact target values and versions, and Auth identity evidence. It reports changed non-target source versions for review before reader cutover. Approval and delivery stay paused until the reconciliation is accepted.
 - **Rollback.** Pause approvals and both workers again. Pass the same plan and backup with `--rollback --confirm rollback:<plan-hash> --workers-drained` and the live rules hash when applicable. The rollback removes only journaled additions that still match their apply values and versions. It refuses changed targets, new descendants and in-flight delivery. Original records, Auth, and receipts remain. Legacy retirement is a separate operation.
@@ -20,7 +59,7 @@ Run from the repository root using the existing read-only Firebase credentials.
 
 ```sh
 node scripts/migration-recovery.mjs --live --backup
-node scripts/migration-recovery.mjs --live --dry-run --workbook "$HOME/Downloads/cohort_t_matches_v2.xlsx"
+node scripts/migration-recovery.mjs --emulator --dry-run --workbook "$HOME/Downloads/cohort_t_matches_v2.xlsx"
 ```
 
 The dry run writes a private `plan-*.json` and `roster-*.json` under the gitignored `private/architecture-migration/` directory. The roster lists every mentor directory key, normalized email, display name, existing UID or provisioning operation, role, and enrichment scope. Keep both artifacts private. The plan includes operation IDs, target paths, fields, dependencies, source versions, expected target state, and holds. Exit code 2 means review is required, with artifacts still available.
@@ -43,24 +82,24 @@ Every future write needs a current source and target check. Apply equal values a
 
 ## Apply and resume
 
-Before any live run, rehearse apply, interruption, and rollback in a separate environment. Pause coordinated writers including selections, imports, Auth provisioning, invitation approvals and delivery. Use credentials authorized for the production project only when execution has been separately approved.
+The historical executor now runs only on isolated emulators. Rehearse apply, interruption and rollback with a backup and plan from the same emulator target.
 
 The transitional rules preserve legacy queries and constrain migrated assignments and shared profiles to the verified mentor UID. UID role profiles and unified invitation history use scoped exact-document reads. Verify that the deployed default-database rules match the checked-in rules source, record the deployed release ID, and compute the SHA-256 of the verified deployed source. The executor requires a matching recorded hash as an operator attestation. It does not query the rules release. Client writes to new target collections remain denied. Private intake and the administrative migration journal remain backend-only.
 
-During the pause, capture a new backup and generate a version 5 dry run using the exact workbook that will be supplied to apply. Check the roster and report, and use the exact paths printed by those commands. Set `DEPLOYED_RULES_SHA256` to the hash of the verified deployed source.
+Inside the emulator session, capture a new backup and generate a version 5 dry run using the exact workbook that will be supplied to apply. Check the roster and report, and use the exact paths printed by those commands.
 
 ```sh
 WORKBOOK="$HOME/Downloads/cohort_t_matches_v2.xlsx"
-node scripts/migration-recovery.mjs --live --backup
-node scripts/migration-recovery.mjs --live --dry-run --workbook "$WORKBOOK"
+node scripts/migration-recovery.mjs --emulator --backup
+node scripts/migration-recovery.mjs --emulator --dry-run --workbook "$WORKBOOK"
 
 BACKUP='private/architecture-migration/backup-REPLACE_WITH_PRINTED_ID'
 PLAN='private/architecture-migration/plan-REPLACE_WITH_PRINTED_HASH.json'
 PLAN_HASH="${PLAN##*/plan-}"
 PLAN_HASH="${PLAN_HASH%.json}"
 
-node scripts/migration-execute.mjs --live --apply --backup "$BACKUP" \
-  --plan "$PLAN" --workbook "$WORKBOOK" --verified-rules-sha256 "$DEPLOYED_RULES_SHA256" \
+node scripts/migration-execute.mjs --emulator --apply --backup "$BACKUP" \
+  --plan "$PLAN" --workbook "$WORKBOOK" \
   --confirm "apply:$PLAN_HASH"
 ```
 
@@ -70,14 +109,14 @@ After interruption, resume by rerunning the same command on the same operator ma
 
 ## Isolated rehearsal
 
-`npm run test:import` uses the existing Auth and Firestore emulators to rehearse backup, planning, interrupted Auth creation, apply, resume, and rollback against synthetic data. The recovery and executor CLIs also accept `--emulator` in place of `--live` for manual rehearsal. Both emulator hosts must be loopback and the project ID must begin with `demo-`. Emulator artifacts and operation locks live under a project and endpoint-specific subdirectory. They cannot be used for live apply. Live apply still requires the deployed-rules attestation.
+`npm run test:import` uses the existing Auth and Firestore emulators to rehearse backup, planning, interrupted Auth creation, apply, resume, rollback, and targeted legacy restore against synthetic data. Both emulator hosts must be loopback and the project ID must begin with `demo-`. Emulator artifacts and operation locks live under a project and endpoint-specific subdirectory. Live recovery supports backup. Historical apply and rollback are emulator-only.
 
 ## Rollback command and verification
 
 Pause writers again and retain or restore compatible readers and rules. Use the same backup and plan with the same local execution directory.
 
 ```sh
-node scripts/migration-execute.mjs --live --rollback --backup "$BACKUP" \
+node scripts/migration-execute.mjs --emulator --rollback --backup "$BACKUP" \
   --plan "$PLAN" --confirm "rollback:$PLAN_HASH"
 ```
 
@@ -93,17 +132,18 @@ Verify every original UID and provider, unchanged credential settings and repres
 
 ## Canonical mentee ownership release
 
-The canonical profile and invitation cutover was reported deployed on 9 December 2026. This subsequent ownership release is implemented locally. The last audit found 70 canonical match owners and 7 reconciled locks. The expected metadata gaps were 15 status fields, 14 creation timestamps and 5 first-selection timestamps, with no legacy feedback counters. Refresh these figures during the write pause.
+The canonical profile and invitation cutover was reported deployed on 9 December 2026. The following steps describe the earlier ownership rollout. The last audit found 70 canonical match owners and 7 reconciled locks. The expected metadata gaps were 15 status fields, 14 creation timestamps and 5 first-selection timestamps, with no legacy feedback counters. Refresh these figures during the write pause.
 
 1. Stop the trusted invitation worker, pause client writes, and stop trusted jobs that can change accounts, matches or assignments. Take a fresh backup with `node scripts/migration-recovery.mjs --live --backup`.
-2. Run `node scripts/migration-mentee-metadata.mjs --live --dry-run`. Require zero holds. Reconcile any ownership, lock, identity or metadata conflicts before applying. The preview validates canonical match ownership and active selection/assignment consistency and lists the field count, user count and confirmation hash.
-3. With Auth and data writers still paused, run `node scripts/migration-mentee-metadata.mjs --live --confirm <preview-sha256>`. The transaction rereads source and target, copies only missing approved metadata and preserves the Firestore value types. The preview hash is pinned to the target, identities and staged document versions. Run the dry run again and require zero pending fields and zero holds.
+2. Run `node scripts/retire-legacy-firestore.mjs --live --dry-run --scope mentees --backup "$BACKUP"`. Require zero holds. Reconcile any ownership, lock, identity or metadata conflicts before retiring legacy records.
+3. The earlier metadata backfill is retained for emulator rehearsal. If live canonical metadata is incomplete, hold retirement and review the missing fields.
 4. Release Hosting and final rules together under the existing write-pause procedure. Coordinate refresh of old sessions before permitting writes, since the old client writes legacy pointers and the new rules reject those operations. Verify match ownership and denied cross-user access, passed recommendation visibility, feedback cap, atomic selection and admin clear, and assigned access revocation with approved test accounts. Resume only the canonical invitation worker after reconciling pending work.
 5. Keep the backup and legacy fields. A rollback before canonical writes can restore the previous client/rules. If canonical writes occurred, pause writers again and reconcile the lock, assignment, match, feedback and first-event state against the backup before reopening traffic on the previous client/rules. Preserve invitation history and never replay delivery during rollback.
 
+
 ## V3 cutover
 
-The production data migration was verified by the operator. Continue at the rules and Hosting handoff for this release. The migration steps are retained for recovery context.
+Historical procedure for the deployed release. Do not repeat these steps as routine maintenance.
 
 Run the V3 workbook and match-view verification in an emulator. Inspect the current production inventory only after separate authorization, pause imports, client writes, approvals and the invitation worker, and take a fresh backup.
 
@@ -112,7 +152,7 @@ node scripts/migration-recovery.mjs --live --backup
 node scripts/migrate-match-views-v3.mjs --live --dry-run --backup "$BACKUP"
 ```
 
-The preview copies missing mentee reasons and areas from the existing root. It checks keyed private mentor reasons and compares disclosures and projections independently when both are approved for the exact assignment. It checks existing audience detail documents for unexpected fields, invalid arrays and contact-like text even when no historical source exists. Resolve any directional mismatch with the content owner and preserve the original evidence. Review contact consent independently. Pair-specific contact stays in recipient disclosures. Do not infer assignment approval from delivery or selection. Reconcile legacy data and profile coverage before the access change. Distinguish pending explicit approval and standing retirement holds from missing or conflicting data. Keep historical projections and invitation receipts.
+The preview copies missing mentee reasons and areas from the existing root. It checks keyed private mentor reasons and compares disclosures and projections independently when both are approved for the exact assignment. It checks existing audience detail documents for unexpected fields, invalid arrays and contact-like text even when no historical source exists. Resolve any directional mismatch with the content owner and preserve the original evidence. Review contact consent independently. Pair-specific contact stays in recipient disclosures. Do not infer assignment approval from delivery or selection. Reconcile legacy data and profile coverage before the access change. Run `node scripts/retire-legacy-firestore.mjs --live --audit` to check the historical projection in both directions. Use the single-UID parity preview in [FLOWS.md](FLOWS.md#verify-shared-profile-parity-before-retirement) for missing person fields. Distinguish pending explicit approval and standing retirement holds from missing or conflicting data. Keep historical projections and invitation receipts.
 
 After separate approval, use the identical backup and the confirmed hash with `--live --confirm "$PREVIEW_SHA256" --backup "$BACKUP" --writers-paused`. Repeat the preview with a fresh post-backfill backup to verify zero missing views and review any holds. The migration adds only absent view fields and the ten authorized fields on the reviewed canonical mentee profile. The profile backfill requires the exact selected assignment, matching profile and intake UIDs, historical approval evidence, and identical projection and stored intake text. Existing values and source records remain untouched. Reconciliation requires an empty `profileFieldsToFill` list as well as zero views to fill. It leaves root matches, Auth, approvals, selections, assignments and receipts intact. No historical field or collection is deleted.
 

@@ -1,4 +1,4 @@
-import { Component, inject, OnInit } from '@angular/core';
+import { Component, inject, OnInit, ChangeDetectionStrategy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 
@@ -39,7 +39,13 @@ type AdminView = typeof ADMIN_VIEWS[number]['id'];
   standalone: true,
   imports: [FormsModule, RouterLink],
   templateUrl: './admin.component.html',
-  styleUrl: './admin.component.scss'
+  changeDetection: ChangeDetectionStrategy.Eager,
+  styleUrls: [
+    './admin.component.scss',
+    './admin-dashboard.scss',
+    './admin-tables.scss',
+    './admin-dialogs.scss'
+  ]
 })
 export class AdminComponent implements OnInit {
   private readonly adminService = inject(AdminService);

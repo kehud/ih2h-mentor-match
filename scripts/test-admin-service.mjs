@@ -67,6 +67,27 @@ beforeEach(async () => {
   service = runInInjectionContext(injector, () => new AdminService());
 });
 
+test('admin details ignore root and mentor text with and without the dashboard cache', async () => {
+  await seed({
+    'matches/match-a': { menteeUid: 'mentee-a', mentorKey: 'mentor-a', rank: 1, decision: 'pending',
+      reasons: ['legacy'], matchedAreas: { en: ['legacy area'] } },
+    'matches/match-a/mentorView/details': { reasonsEn: ['mentor only'], matchedAreasHe: ['פרטי'] }
+  });
+  const uncached = await service.getTopMatches('mentee-a', []);
+  assert.deepEqual(uncached.matchDetailsById.get('match-a'), {
+    reasons: { en: [], he: [] }, matchedAreas: { en: [], he: [] }
+  });
+
+  const { mentorRows } = await service.getDashboard();
+  await seed({ 'matches/match-a/menteeView/details': {
+    reasonsHe: ['ניסיון'], matchedAreasEn: ['Career'], matchedAreasHe: ['קריירה']
+  } });
+  const cached = await service.getTopMatches('mentee-a', mentorRows);
+  assert.deepEqual(cached.matchDetailsById.get('match-a'), {
+    reasons: { en: [], he: ['ניסיון'] }, matchedAreas: { en: ['Career'], he: ['קריירה'] }
+  });
+});
+
 test('dashboard hides historical unassigned mentors without deleting records', async () => {
   const dashboard = await service.getDashboard();
   assert.deepEqual(dashboard.mentorRows.map(row => [row.id, row.activeMatchCount]), [['mentor-a', 2]]);

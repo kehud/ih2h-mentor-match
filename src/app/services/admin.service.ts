@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
+import { Firestore } from '@angular/fire/firestore';
 import {
-  Firestore,
   Timestamp,
   collection,
   deleteField,
@@ -14,7 +14,7 @@ import {
   serverTimestamp,
   updateDoc,
   where
-} from '@angular/fire/firestore';
+} from 'firebase/firestore';
 
 import {
   AdminDashboard,
@@ -25,7 +25,7 @@ import {
   AdminTopMatch,
   MentorAssignment
 } from '../models/admin.model';
-import { Match, matchBelongsTo, matchDetails } from '../models/match.model';
+import { type StoredMatch, matchBelongsTo, matchDetails, readMatchRoot } from '../models/match.model';
 
 import { canonicalMentee, profileText, type MenteeAccount, type RoleProfile } from '../models/mentee.model';
 
@@ -38,7 +38,7 @@ export function normalizeAdminCohort(cohort: unknown): string | null {
 })
 export class AdminService {
   private readonly firestore = inject(Firestore);
-  private cachedMatches: Match[] | null = null;
+  private cachedMatches: StoredMatch[] | null = null;
 
   isLocalOperatorUI(): boolean {
     return ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
@@ -122,7 +122,7 @@ export class AdminService {
       keys.push(assignment.id);
       assignmentKeysByMentee.set(assignment.menteeUid, keys);
     }
-    const matches = matchesSnapshot.docs.map(document => ({ ...document.data(), id: document.id } as Match));
+    const matches = matchesSnapshot.docs.map(document => readMatchRoot(document.id, document.data()));
     const mentorUids = new Map<string, Set<string>>();
     for (const user of usersSnapshot.docs) {
       const key = user.get('mentorKey');
@@ -281,25 +281,24 @@ export class AdminService {
     mentorRows: ReadonlyArray<AdminMentorRow>
   ): Promise<{
     topMatches: AdminTopMatch[];
-    matchDetailsById: Map<string, Pick<Match, 'reasons' | 'matchedAreas'>>;
+    matchDetailsById: Map<string, ReturnType<typeof matchDetails>>;
   }> {
     const menteeMatches = this.cachedMatches !== null
       ? this.cachedMatches.filter(match => match.menteeUid === menteeUid)
       : (await getDocs(query(
           collection(this.firestore, 'matches'),
           where('menteeUid', '==', menteeUid)
-        ))).docs.map(document => ({ ...document.data(), id: document.id } as Match));
+        ))).docs.map(document => readMatchRoot(document.id, document.data()));
     const mentorsByKey = new Map(mentorRows.map(mentor => [mentor.id, mentor]));
 
-    const matches = menteeMatches.filter(match => matchBelongsTo(match, menteeUid)) as (Match & { id: string })[];
+    const matches = menteeMatches.filter(match => matchBelongsTo(match, menteeUid));
     const topMatches = matches
       .sort((left, right) => left.rank - right.rank)
       .slice(0, 5);
 
     const details = await Promise.all(topMatches.map(async match => {
       const snapshot = await getDocFromServer(doc(this.firestore, 'matches', match.id, 'menteeView', 'details'));
-      return [match.id, snapshot.exists() ? matchDetails(snapshot.data())
-        : { reasons: match.reasons, matchedAreas: match.matchedAreas }] as const;
+      return [match.id, matchDetails(snapshot.data())] as const;
     }));
 
     return {
@@ -361,7 +360,7 @@ export class AdminService {
         transaction.get(assignmentRef),
         transaction.get(userRef)
       ]);
-      const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeUid' | 'mentorUid' | 'mentorKey' | 'rank' | 'decision'> | undefined;
+      const storedMatch = matchSnapshot.data() as Pick<StoredMatch, 'menteeUid' | 'mentorUid' | 'mentorKey' | 'rank' | 'decision'> | undefined;
 
       if (!storedMatch || !matchBelongsTo(storedMatch, menteeUid) || storedMatch.mentorKey !== match.mentorKey) {
         throw new Error('The match no longer belongs to this mentee.');
@@ -401,7 +400,7 @@ export class AdminService {
         transaction.get(assignmentRef),
         transaction.get(userRef)
       ]);
-      const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeUid' | 'mentorKey' | 'decision'> | undefined;
+      const storedMatch = matchSnapshot.data() as Pick<StoredMatch, 'menteeUid' | 'mentorKey' | 'decision'> | undefined;
 
       if (!storedMatch || !matchBelongsTo(storedMatch, menteeUid) || storedMatch.mentorKey !== match.mentorKey) {
         throw new Error('The match has changed or no longer belongs to this mentee. Refresh and try again.');
@@ -447,7 +446,7 @@ export class AdminService {
         transaction.get(assignmentRef),
         transaction.get(userRef)
       ]);
-      const storedMatch = matchSnapshot.data() as Pick<Match, 'menteeUid' | 'mentorKey' | 'decision'> | undefined;
+      const storedMatch = matchSnapshot.data() as Pick<StoredMatch, 'menteeUid' | 'mentorKey' | 'decision'> | undefined;
       const assignment = assignmentSnapshot.data() as Pick<MentorAssignment, 'menteeUid' | 'matchId'> | undefined;
 
       const lock = userSnapshot.get('selection');
@@ -471,7 +470,7 @@ export class AdminService {
     this.updateCachedMatchDecision(match.id, 'pending');
   }
 
-  private updateCachedMatchDecision(matchId: string, decision: Match['decision']): void {
+  private updateCachedMatchDecision(matchId: string, decision: StoredMatch['decision']): void {
     const match = this.cachedMatches?.find(item => item.id === matchId);
     if (match) {
       match.decision = decision;

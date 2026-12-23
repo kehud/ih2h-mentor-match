@@ -9,6 +9,9 @@ const SERVICE_ACCOUNT_PATH = path.resolve(
 );
 const args = process.argv.slice(2);
 const shouldDelete = args.includes('--delete');
+if (shouldDelete) {
+  throw new Error('Whole-match deletion is retired. Use retire-legacy-firestore.mjs to review legacy field aliases.');
+}
 
 if (args.some(arg => arg !== '--delete')) {
   console.error('Usage: node scripts/cleanup-legacy-matches.mjs [--delete]');
@@ -64,7 +67,7 @@ if (!shouldDelete) {
     console.log(details);
   }
 
-  console.log('Dry run only. Re-run with --delete to remove these documents.');
+  console.log('Read-only report. Use retire-legacy-firestore.mjs to review legacy field aliases.');
   process.exit(0);
 }
 

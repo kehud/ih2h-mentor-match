@@ -1,4 +1,4 @@
-import { Component, ElementRef, input, viewChild } from '@angular/core';
+import { Component, ElementRef, input, viewChild, ChangeDetectionStrategy } from '@angular/core';
 
 @Component({
   selector: 'section[appSelectedProfileLayout]',
@@ -13,6 +13,7 @@ import { Component, ElementRef, input, viewChild } from '@angular/core';
     }
     <ng-content select="[portalAfter]" />
   `,
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./portal-card.scss', './selected-profile-layout.scss']
 })
 export class SelectedProfileLayoutComponent {

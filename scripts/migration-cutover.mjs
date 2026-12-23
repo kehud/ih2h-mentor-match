@@ -252,6 +252,7 @@ async function main() {
   requireState(!mutates || (values.backup && values['workers-drained']),
     'Apply and rollback require the original backup and attestation that approvals are paused and workers are drained and stopped.');
 
+  requireState(!values.live, 'The historical cutover planner and executor are emulator-only.');
   const { app, target } = initializeScriptFirebase({ live: values.live, requireFirestore: true, demoProject: 'demo-mentor-cutover' });
   try {
     requireState(!values.live || target === project, 'Unexpected production project.');

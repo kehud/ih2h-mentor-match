@@ -1,11 +1,12 @@
 import { Injectable, inject } from '@angular/core';
+import { Auth } from '@angular/fire/auth';
 import {
-  Auth,
   User,
   signInWithEmailAndPassword,
   signOut
-} from '@angular/fire/auth';
-import { Firestore, doc, getDoc } from '@angular/fire/firestore';
+} from 'firebase/auth';
+import { Firestore } from '@angular/fire/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 
 import type { AppRole } from '../models/app-user.model';
 

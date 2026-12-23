@@ -334,6 +334,7 @@ async function main() {
   requireCondition(Boolean(values.live) !== Boolean(values.emulator) && Boolean(values.apply) !== Boolean(values.rollback)
     && values.plan && values.backup && (!values.apply || values.workbook),
   'Use either --live or --emulator and exactly one of --apply or --rollback, with --plan, --backup, --confirm and --workbook for apply.');
+  requireCondition(!values.live, 'The historical migration executor is emulator-only.');
   const { app, target } = initializeScriptFirebase({
     live: values.live, requireFirestore: true, demoProject: 'demo-mentor-import'
   });

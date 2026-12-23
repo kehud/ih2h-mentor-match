@@ -33,7 +33,10 @@ describe('AdminComponent match removal', () => {
     });
     service.getTopMatches.and.resolveTo({
       topMatches: [match, { ...match, id: 'match-b', mentorKey: 'mentor-b' }],
-      matchDetailsById: new Map([['match-a', { reasons: ['Reason'], matchedAreas: [] }]])
+      matchDetailsById: new Map([['match-a', {
+        reasons: { en: ['Reason'], he: [] },
+        matchedAreas: { en: [], he: [] }
+      }]])
     });
     service.removeMatch.and.resolveTo();
     TestBed.configureTestingModule({ providers: [

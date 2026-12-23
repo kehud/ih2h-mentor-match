@@ -1,6 +1,6 @@
 # Business logic
 
-The V3 candidate section at the end describes the current local implementation. Earlier sections retain rollout and recovery context.
+V3 is deployed. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [open checks](../BACKLOG.md#v3-security-and-maintenance).
 
 See [System design](SYSTEM_DESIGN.md), [Database schema and Excel V2](DATABASE_SCHEMA.md), and [Flows](FLOWS.md).
 
@@ -13,13 +13,13 @@ See [System design](SYSTEM_DESIGN.md), [Database schema and Excel V2](DATABASE_S
 
 ## Selection and lifecycle
 
-- One current selection per mentee and one current mentee per mentor. The app writes the match decision, `users.selection`, legacy profile pointers, and exclusive assignment together. Admin clear removes both locks, releases the assignment, and restores the match to pending in one transaction. The assignment is canonical for the active relationship and its lifecycle. Current assignment data takes precedence over conflicting compatibility pointers in displayed relationships. Legacy selection markers reserve the mentor in admin availability until reconciliation. They do not create a verified relationship or grant invitation or portal access. Repair discrepancies before cutover. Preserve transactional uniqueness during overlap.
+- One current selection per mentee and one current mentee per mentor. The match decision, users.selection lock and exclusive assignment are committed together. Admin clear releases the lock and assignment and restores the match to pending.
 - Current relationship precedence is Connected, Invited, Pending Invitation, then Selected. Connected needs verified mentor portal access for the same mentee and exact assignment timestamp. Invited needs successful delivery evidence. Pending Invitation reflects a queued job. A saved selection without that evidence remains Selected.
-- Initial invitations and resends are distinct approved jobs in `invitations`. Approval, assignment pointer and any transitional name-only sharing record commit together. The canonical worker blocks pending or in-flight legacy work before claiming or dispatching. Revalidate the assignment, recipient, operator and connection at approval and dispatch. A connected mentor cannot be resent an invitation. A fresh setup link does not reset a password on its own. Ambiguous delivery requires reconciliation before retry. The seven-day flag is a follow-up cue based on lack of verified portal connection and says nothing about link expiration or personal wellbeing.
+- Initial invitations and resends are distinct approved jobs in `invitations`. The invitation job and assignment pointer commit together. The canonical worker blocks pending or in-flight legacy work before claiming or dispatching. Revalidate the assignment, recipient, operator and connection at approval and dispatch. A connected mentor cannot be resent an invitation. A fresh setup link does not reset a password on its own. Ambiguous delivery requires reconciliation before retry. The seven-day flag is a follow-up cue based on lack of verified portal connection and says nothing about link expiration or personal wellbeing.
 
 ## Final access and ownership
 
-At cutover, `mentorAssignments` remains the pairing authority. The `users.selection` lock, legacy selection pointers, selected match, and assignment must agree in the same commit. Recommendations are readable by their owning mentee independently of assignment. The counterpart projection is available only for the exact current assignment, with field-level approval and checks for caller role, both UIDs, mentor key, and assignment timestamp. Canonical profile documents hold only shareable workbook fields. Counterparts read those documents directly under recommendation or assignment rules. Consented contact and directional reasons live in recipient-specific assignment disclosures. Recommendation snapshots exclude contact details and mentor-facing rationale. Direction-specific approved reasons require the current selected match ID. Raw intake and unpublished rationale stay isolated. The invitation worker uses current assignment evidence and preserves historical delivery and resend ancestry.
+`mentorAssignments` is the pairing authority. The `users.selection` lock, selected match and assignment must agree. Recommendations never grant full profile access. See the [V3 approval boundary](#v3-approval-boundary).
 
 ## Enrichment and preservation
 

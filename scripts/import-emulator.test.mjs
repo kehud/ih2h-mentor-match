@@ -1072,6 +1072,101 @@ test('V3 view migration preserves source records and can be rerun without change
   }
 });
 
+test('historical mentor retirement removes only reviewed aliases before archiving mentor status', async () => {
+  const projectId = 'demo-historical-mentor-retirement';
+  const app = initializeApp({ projectId }, projectId);
+  const env = { ...process.env, GCLOUD_PROJECT: projectId };
+  const command = async (script, ...args) => (await execute(process.execPath,
+    [`scripts/${script}.mjs`, '--emulator', ...args], { env })).stdout;
+  let artifactRoot;
+  try {
+    const firestore = getFirestore(app);
+    const auth = getAuth(app);
+    for (const role of ['mentee', 'mentor']) await auth.createUser({ uid: role, email: `${role}@example.test` });
+    const match = firestore.doc('matches/retained-match');
+    const assignment = firestore.doc('mentorAssignments/mentor-key');
+    const oldMentor = firestore.doc('mentors/historical-id');
+    const stamp = new Timestamp(1_700_000_000, 123_456_000);
+    const canonical = { menteeUid: 'mentee', mentorUid: 'mentor', mentorKey: 'mentor-key',
+      matchScore: 74.5, rank: 1, decision: 'selected', generatedAt: stamp };
+    const batch = firestore.batch();
+    batch.create(firestore.doc('users/mentee'), { role: 'mentee', email: 'mentee@example.test',
+      selection: { matchId: match.id, mentorKey: assignment.id } });
+    batch.create(firestore.doc('users/mentor'), { role: 'mentor', email: 'mentor@example.test', mentorKey: assignment.id });
+    batch.create(match, { ...canonical, menteeId: 'mentee', mentorId: oldMentor.id });
+    batch.create(assignment, { menteeUid: 'mentee', mentorUid: 'mentor', matchId: match.id, assignedAt: stamp });
+    batch.create(oldMentor, { status: 'historical' });
+    await batch.commit();
+    const protectedDocs = await firestore.getAll(assignment, firestore.doc('users/mentee'));
+    const backup = async () => {
+      const directory = (await command('migration-recovery', '--backup')).match(/Backup complete: (.+) \(/)[1];
+      artifactRoot = path.dirname(directory);
+      return directory;
+    };
+    const baseline = await backup();
+    await assert.rejects(command('retire-legacy-firestore', '--dry-run', '--scope', 'matches', '--backup', baseline),
+      error => /acknowledge the historical alias archive/.test(error.stdout));
+    await assert.rejects(command('retire-legacy-firestore', '--dry-run', '--scope', 'mentors', '--backup', baseline,
+      '--archive-historical'), error => /still references this historical mentor/.test(error.stdout));
+    const changes = ['--scope', 'matches', '--backup', baseline, '--archive-historical'];
+    const preview = JSON.parse(await command('retire-legacy-firestore', '--dry-run', ...changes));
+    assert.deepEqual(preview.holds, []);
+    await command('retire-legacy-firestore', '--apply', ...changes, '--confirm', preview.confirmation,
+      '--writers-paused', '--consumers-retired');
+    assert.deepEqual((await match.get()).data(), canonical);
+    await assertDocumentsUnchanged(protectedDocs);
+    const mentorChanges = ['--scope', 'mentors', '--backup', await backup(), '--archive-historical'];
+    const reviewed = JSON.parse(await command('retire-legacy-firestore', '--dry-run', ...mentorChanges));
+    await command('retire-legacy-firestore', '--apply', ...mentorChanges, '--confirm', reviewed.confirmation,
+      '--writers-paused', '--consumers-retired');
+    assert.equal((await oldMentor.get()).exists, false);
+    assert.deepEqual((await match.get()).data(), canonical);
+  } finally {
+    await deleteApp(app);
+    if (artifactRoot && path.basename(artifactRoot).startsWith(projectId + '-emulators-')) {
+      fs.rmSync(artifactRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test('legacy backup rehearsal restores typed mentee and binding records only in the dedicated emulator', async () => {
+  const directory = fs.mkdtempSync(path.join(root, 'legacy-restore-'));
+  const stamp = new Timestamp(1_700_000_000, 123_456_000);
+  const documents = [
+    { path: 'mentees/rehearsal-mentee', data: encode({ firstSelectionAt: stamp, feedbackActionCount: 2n,
+      notes: { values: ['fixture', null] } }) },
+    { path: 'mentorBindings/rehearsal-key', data: encode({ uid: 'rehearsal-mentor' }) },
+    { path: 'users/unrelated', data: encode({ role: 'admin' }) }
+  ];
+  const files = { 'firestore.json': JSON.stringify({ documents }), 'auth-metadata.json': '[]' };
+  const checksums = Object.fromEntries(Object.entries(files).map(([name, contents]) => [name, digest(contents)]));
+  const manifest = { version: 1, project: 'demo-synthetic-backup', database: '(default)',
+    finishedAt: new Date().toISOString(), documents: documents.length, accounts: 0, checksums };
+  for (const [name, contents] of Object.entries({ ...files, 'manifest.json': JSON.stringify(manifest) })) {
+    fs.writeFileSync(path.join(directory, name), contents, { mode: 0o600 });
+  }
+  const projectId = 'demo-legacy-restore';
+  const env = { ...process.env, GCLOUD_PROJECT: projectId };
+  const restore = () => execute(process.execPath,
+    ['scripts/rehearse-legacy-restore.mjs', '--emulator', '--backup', directory], { env });
+  fs.writeFileSync(path.join(directory, 'firestore.json'), '{}');
+  await assert.rejects(restore(), /Backup checksum mismatch/);
+  fs.writeFileSync(path.join(directory, 'firestore.json'), files['firestore.json']);
+  assert.deepEqual(JSON.parse((await restore()).stdout), { restored: 2, verified: 2, target: projectId });
+  const isolatedApp = initializeApp({ projectId }, 'legacy-restore-verification');
+  try {
+    const firestore = getFirestore(isolatedApp);
+    firestore.settings({ useBigInt: true });
+    for (const record of documents.slice(0, 2)) {
+      assert.deepEqual(encode((await firestore.doc(record.path).get()).data()), record.data);
+    }
+    assert.equal((await firestore.doc('users/unrelated').get()).exists, false);
+    await assert.rejects(restore(), /Use a fresh emulator/);
+  } finally {
+    await deleteApp(isolatedApp);
+  }
+});
+
 test('migration rehearsal isolates artifacts, resumes provisioning and reverses its Firestore writes', async () => {
   const projectId = 'demo-mentor-migration-rehearsal';
   const isolatedApp = initializeApp({ projectId }, projectId);

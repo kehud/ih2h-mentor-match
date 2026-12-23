@@ -1,6 +1,12 @@
 # Ih2hMentorMatch
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 20.3.35.
+V3 is deployed. See the [V3 workbook contract](docs/EXCEL_V3.md) and [assignment access rules](docs/DATABASE_SCHEMA.md#v3-access-and-storage). The operator reports four legacy collections and 75 legacy fields removed. Further cleanup requires a separate audit and approval.
+
+## Local maintenance
+
+Use Node 24.24.0 as in the [Hosting workflow](.github/workflows/firebase-hosting-live.yml). The local dependency update uses Angular and AngularFire 22, Firebase 13 and Admin 14. Keep TypeScript 6 and Jasmine 6 for compatibility.
+
+Review install scripts individually when the lockfile changes. The current lock flags esbuild for binary setup, @parcel/watcher for optional source builds, lmdb and msgpackr-extract for native bindings, and fsevents for macOS file watching. @firebase/util can write environment defaults into its distribution and protobufjs checks dependency version conventions. No blanket approval is required. Verify a clean Linux install separately before release.
 
 ## Development server
 
@@ -84,26 +90,12 @@ to load current data from Firestore.
 ## Mentor Portal Phase 2
 
 Mentors sign in through the existing login and land on **My Mentee**. The
-page supports English and Hebrew. The portal uses Firebase Auth and checks
-the binding and live assignment in Firestore rules on every protected
-operation.
-
-For eventual provisioning by a trusted operator, use a dedicated Auth UID.
-Set `users/{uid}` to role `mentor` with its `mentorKey`, and create
-`mentorBindings/{mentorKey}` with that same `uid`. The portal requires both
-sides of the binding. A binding change should remove the old association.
-
-Confirming the invitation reuses the existing approved
-`mentorSharedProfiles/{mentorKey}` document for the current assignment. If
-there is no profile for that assignment, the app automatically creates one
-with the mentee’s existing first and last name. The profile is tied to the
-mentee UID and exact assignment timestamp. The portal shows approved
-background, goals, interests, match context, and contact details when they
-exist. Blank fields are hidden. Email and WhatsApp actions use only the
-already-approved contact fields. The flow does not read or copy raw intake,
-private match explanations, or the mentee’s login email. Reassignment needs
-a fresh assignment timestamp. Removing the assignment or its approved
-profile revokes access.
+page supports English and Hebrew. The mentor role and key identify the account.
+Selection reserves a mentor. An admin must approve access for the exact
+assignment before either participant can read the counterpart profile.
+The portal shows shareable fields, consented contact and the recipient's
+match details. Invitation delivery does not grant access. Revocation or
+reassignment closes the old pair's access.
 
 The first successful approved profile view in each portal visit records
 server timestamps on the mentor user and current assignment. The assignment
@@ -120,7 +112,7 @@ admins whose `users/{uid}` document has `role: 'admin'` and Boolean
 to set the field on the existing admin user. Missing or false permission
 denies approval, and the delivery worker checks it again before sending.
 Firestore rules block clients from modifying role or permission and enforce
-the current assignment, saved selection, approved shared profile, and mentor
+the current assignment, saved selection, approved access for the exact pair, and mentor
 recipient. The loopback restriction applies to the UI. Firestore rules cannot
 authenticate the browser's host.
 
@@ -191,15 +183,15 @@ Firestore authorization against the local emulator. The rules tests use only the
 
 ## Admin match and mentor maintenance
 
-The mentor table displays mentors referenced by current `matches`, plus mentors
-with a `mentorAssignments` record or a mentee profile selection. `adminMentors`
-provides names and emails; it is a retained directory, not the active roster.
-The importer replaces only the affected mentees' matches and upserts mentor
-metadata, so older directory entries intentionally remain. No mentor cleanup or
-migration is needed. Refresh the Admin Panel after importing matches.
+The dashboard uses canonical mentor profiles and authorized user records for
+names and email. Assignments and selection locks determine availability.
+Refresh the Admin Panel after importing matches.
 
-Each dashboard refresh reads matches once and reuses that snapshot for Top 3
-and reason details. Successful removals update both caches and the displayed
+Each dashboard refresh caches ranked match roots. Opening Top 3 reads the
+mentee view for each listed match, including additional recommendations.
+The local admin and mentee readers show empty reasons and areas when that view
+is absent. Mentor-facing details stay separate.
+Successful removals update both caches and the displayed
 mentor match count without another query. Deletion still uses a transaction to
 check the current match, mentee selection, and mentor assignment, regardless of
 cached availability. Only the specific match is deleted.
@@ -222,7 +214,9 @@ Deployment steps (not performed as part of this change):
    selected/assigned matches remain blocked. No import, migration, Cloud Functions,
    new indexes, or billing-plan change is required.
 
-## Replace matches by mentee email
+## Historical V1 import by mentee email
+
+For current imports use the [V3 workbook and commands](docs/EXCEL_V3.md).
 
 The importer validates every nonempty worksheet against the bilingual match export
 format before making any writes. It groups rows across sheets by trimmed,
@@ -344,7 +338,7 @@ pending legacy batch requires an explicitly new input file.
 
 ## Send setup and reset emails locally
 
-Use Node.js 22 or newer. Enable the Gmail API and create a **Desktop app**
+Use Node.js 24. Enable the Gmail API and create a **Desktop app**
 OAuth client. If Google consent is in Testing, add the sender as a test user.
 Live mode also uses the existing Firebase Admin service account setup
 (`GOOGLE_APPLICATION_CREDENTIALS` or the app's default private JSON file).

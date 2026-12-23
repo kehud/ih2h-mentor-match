@@ -19,105 +19,12 @@ body { background: #f5f3f1; }
 @keyframes loading-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .loading-spinner { animation: none; } }
 .matches-retry { min-height: 40px; margin-top: 8px; padding: 0 18px; border: 1px solid #0b59c5; border-radius: 9px; color: #084ba8; background: rgba(255, 255, 255, .9); font: inherit; font-weight: 700; cursor: pointer; }
-.mobile-status-chips, .mobile-floating-progress { display: none; }
-app-matches .actions .pass { border-color: #e7b7be; color: #93404f; background: #fff3f4; transition: border-color .15s ease, color .15s ease, background .15s ease, box-shadow .15s ease; }
-app-matches .actions .action-icon { display: grid; width: 24px; height: 31px; flex: 0 0 24px; place-items: center; font-size: 31px; line-height: 1; font-weight: 400; }
-app-matches .actions .action-label { white-space: nowrap; }
-app-matches .actions button.pass.is-selected, app-matches .actions button.pass.is-selected:disabled { border-color: #b73648; color: #fff; background: #bd4052; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2); opacity: 1; }
-app-matches .actions .select.is-selected { border-color: #0e623e; background: linear-gradient(105deg, #126d45, #1b8050); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .24), 0 5px 12px rgba(19, 103, 65, .2); }
-app-matches .actions button.is-selected:disabled { opacity: 1; }
-
-app-admin .top-matches-dialog { box-sizing: border-box; width: min(940px, calc(100% - 24px)); max-height: 90dvh; padding: 0; border: 1px solid #dce2ea; border-radius: 16px; color: #102b52; }
-app-admin dialog::backdrop { background: rgba(16, 43, 82, .38); }
-app-admin dialog.match-reason-modal { padding: 0; }
-app-admin .top-matches-dialog h2 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
-app-admin .additional-matches { margin: 12px 22px; }
-app-admin .data-table {
-  min-width: 640px;
-  table-layout: auto;
-  overflow-wrap: normal;
-
-  &.mentees-table { min-width: 900px; }
-  :is(th, td) { padding: 9px 12px; text-align: start; vertical-align: middle; }
-  td { height: 36px; }
-  :is(th, time, button, .status), td:last-child { white-space: nowrap; }
-  .status { display: inline-flex; align-items: center; }
-  td strong { color: #102b52; }
-  td:last-child { width: 1%; }
-  &.relationships-table td:last-child { width: 8rem; }
-  .refresh-button { min-height: 32px; padding-inline: 10px; }
-  button + button { margin-inline-start: 4px; }
-  .sort-button {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    letter-spacing: inherit;
-    text-transform: inherit;
-    cursor: pointer;
-  }
-}
-app-admin .match-reason-button { display: block; margin-top: 6px; padding: 4px 7px; border: 1px solid #cbd5e1; border-radius: 6px; color: #084ba8; background: #fff; font: inherit; font-size: 11px; font-weight: 800; cursor: pointer; }
-app-admin .match-reason-modal { box-sizing: border-box; width: min(520px, 100%); max-height: min(640px, calc(100vh - 48px)); overflow: auto; border: 1px solid rgba(220, 226, 234, .95); border-radius: 16px; color: #102b52; background: #fff; box-shadow: 0 16px 40px rgba(29, 38, 60, .22); }
-app-admin .match-reason-header { display: flex; justify-content: flex-end; padding: 12px 12px 0; }
-app-admin .match-reason-header button { display: grid; width: 30px; height: 30px; flex: 0 0 30px; place-items: center; padding: 0; border: 1px solid #d8e0e8; border-radius: 7px; color: #53637b; background: #fff; font: inherit; font-size: 22px; line-height: 1; cursor: pointer; }
-app-admin .match-reason-score { margin: -24px 20px 4px; color: #53637b; font-size: 13px; font-weight: 700; }
-app-admin .match-reason-score strong { color: #177548; font-size: 24px; letter-spacing: -.6px; }
-app-admin .match-reason-section { padding: 16px 20px 0; }
-app-admin .match-reason-section:last-child { padding-bottom: 20px; }
-app-admin .match-reason-section h3 { margin: 0 0 10px; color: #165b40; font-size: 13px; }
-app-admin .match-reason-section ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
-app-admin .match-reason-section li { display: flex; gap: 8px; color: #334966; font-size: 14px; line-height: 1.45; }
-app-admin .match-reason-section li span { flex: 0 0 auto; color: #177548; font-weight: 800; }
-app-admin .match-reason-areas { display: flex; flex-wrap: wrap; gap: 7px; }
-app-admin .match-reason-areas span { padding: 5px 8px; border-radius: 999px; color: #165b40; background: #eaf4ee; font-size: 12px; font-weight: 700; }
 
 @media (max-width: 720px) {
   input, textarea, select { font-size: 16px; }
-  app-matches .card-topline { display: none; }
-  .mobile-status-chips { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 58px); z-index: 1; display: flex; justify-content: space-between; gap: 10px; margin-bottom: 10px; pointer-events: none; }
-  .mobile-status-chip { display: inline-flex; min-width: 126px; height: 38px; align-items: center; justify-content: center; box-sizing: border-box; padding: 0 13px; border: 1px solid rgba(229, 235, 240, .62); border-radius: 999px; color: #184d72; background: rgba(255, 255, 255, .42); box-shadow: 0 2px 7px rgba(32, 51, 75, .05); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); font-size: 13px; font-weight: 700; }
-  .mobile-score-chip { color: #48576b; }
-  .mobile-score-chip strong { margin-inline-end: 4px; color: #177548; font-size: 17px; }
-  .mobile-floating-progress { position: fixed; right: 0; bottom: max(24px, calc(env(safe-area-inset-bottom, 0px) + 8px)); left: 0; z-index: 4; display: flex !important; width: max-content; gap: 9px; margin-inline: auto; padding: 9px 13px; border: 1px solid rgba(229, 235, 240, .64); border-radius: 999px; background: rgba(255, 255, 255, .56); box-shadow: 0 2px 9px rgba(32, 51, 75, .06); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
-  .mobile-floating-progress button { width: 9px; height: 9px; padding: 0; border: 0; border-radius: 50%; background: #c5ced7; cursor: pointer; }
-  .mobile-floating-progress button.active { background: #218253; }
-  .mobile-floating-progress button:disabled { cursor: default; opacity: .48; }
-  app-matches .match-card.swipe-out-left { animation: mobile-card-swipe-out-left 110ms ease-in both; }
-  app-matches .match-card.swipe-out-right { animation: mobile-card-swipe-out-right 110ms ease-in both; }
-  app-matches .match-card.swipe-in-left { animation: mobile-card-swipe-in-left 110ms ease-out both; }
-  app-matches .match-card.swipe-in-right { animation: mobile-card-swipe-in-right 110ms ease-out both; }
-
-  @keyframes mobile-card-swipe-out-left {
-    from { opacity: 1; filter: blur(0); transform: translateX(0); }
-    to { opacity: .18; filter: blur(1px); transform: translateX(-34px); }
-  }
-
-  @keyframes mobile-card-swipe-out-right {
-    from { opacity: 1; filter: blur(0); transform: translateX(0); }
-    to { opacity: .18; filter: blur(1px); transform: translateX(34px); }
-  }
-
-  @keyframes mobile-card-swipe-in-left {
-    from { opacity: .18; filter: blur(1px); transform: translateX(34px); }
-    to { opacity: 1; filter: blur(0); transform: translateX(0); }
-  }
-
-  @keyframes mobile-card-swipe-in-right {
-    from { opacity: .18; filter: blur(1px); transform: translateX(-34px); }
-    to { opacity: 1; filter: blur(0); transform: translateX(0); }
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .matches-content, .auth-transition-overlay { transition: none; }
   .auth-transition-overlay.is-hidden { transition: none; }
-  app-matches .match-card[class*="swipe-"] { animation: none; }
 }
-
-app-admin .invitation-dialog-actions { padding: 0 22px 18px; }
-app-admin .invitation-follow-up { display: block; margin-top: 4px; color: #765018; }

@@ -1,0 +1,36 @@
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.summary-card, .table-card { border: 1px solid #dce2ea; border-radius: 16px; background: #fffffff0; box-shadow: 0 5px 14px #1d263c12; }
+.summary-card { min-height: 88px; padding: 12px 14px; text-align: start; font: inherit; cursor: pointer; }
+.summary-card span { display: block; color: #53637b; font-size: 14px; font-weight: 700; }
+.summary-card strong { display: block; margin-top: 6px; color: #102b52; font-size: 28px; line-height: 1; letter-spacing: -1.2px; }
+.summary-card.selected strong { color: #177548; }
+.summary-card.waiting strong { color: #0b59c5; }
+.summary-card small { display: block; margin-top: 8px; color: #66758a; font-size: 12px; font-weight: 700; }
+.table-card { overflow: hidden; }
+.section-heading, .table-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #e4e9ee; }
+.section-heading { padding: 19px 22px 15px; }
+.table-heading h2 { margin: 0; font-size: 20px; }
+.table-heading > span { color: #53637b; font-size: 13px; font-weight: 700; }
+.view-tabs { display: flex; width: max-content; padding: 3px; border: 1px solid #d8e0e8; border-radius: 9px; background: #ffffffb8; }
+.view-tabs button { border: 0; color: #53637b; background: transparent; font: inherit; font-size: 13px; font-weight: 800; cursor: pointer; min-height: 40px; padding: 0 clamp(8px, 2vw, 16px); border-radius: 7px; }
+.view-tabs button.is-active { color: #165b40; background: #eaf4ee; }
+
+.table-heading { padding: 20px 22px; }
+
+.table-controls { display: flex; align-items: end; justify-content: space-between; gap: 18px; padding: 15px 22px; border-bottom: 1px solid #e4e9ee; background: #fcfdfd; }
+.search-field { display: grid; gap: 5px; min-width: 0; color: #53637b; font-size: 12px; font-weight: 800; }
+.search-field :is(input, select) { box-sizing: border-box; min-height: 38px; width: 100%; padding: 8px 11px; border: 1px solid #cbd5e1; border-radius: 8px; color: #102b52; background: #fff; font: inherit; font-size: 14px; }
+.search-field :is(input, select):focus { border-color: #4c87d7; }
+
+.export-button { min-height: 38px; padding: 0 13px; border-radius: 8px; }
+@media (max-width: 780px) {
+  .summary-grid { grid-template-columns: repeat(2, 1fr); gap: 11px; }
+  .summary-card { border-radius: 12px; }
+  .table-heading { padding: 18px 16px; }
+  .table-controls { align-items: stretch; flex-direction: column; gap: 12px; padding: 14px 16px; }
+  .export-button { width: max-content; }
+}
+
+.dashboard-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; justify-content: space-between; margin-bottom: 14px; }
+.cohort-field { width: min(220px, 100%); }
+.summary-card:is(:hover, [aria-pressed='true']) { border-color: #438266; background: #edf6f0; }

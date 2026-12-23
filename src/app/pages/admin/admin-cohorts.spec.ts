@@ -242,7 +242,10 @@ describe('Admin cohorts', () => {
         mentorFullName: `Recommendation for ${uid}`, mentorEmail: null,
         matchScore: 90, decision: 'pending', isSelected: false, isUnavailable: false
       })),
-      matchDetailsById: new Map([[`${uid}-0`, { reasons: ['Shared goals'], matchedAreas: [] }]])
+      matchDetailsById: new Map([[`${uid}-0`, {
+        reasons: { en: ['Shared goals'], he: [] },
+        matchedAreas: { en: [], he: [] }
+      }]])
     }));
     service.getTopMatches = getTopMatches;
     const fixture = TestBed.createComponent(AdminComponent);

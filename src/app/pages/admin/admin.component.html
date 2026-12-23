@@ -409,7 +409,7 @@
       <section class="match-reason-section">
         <h3>{{ languageService.t('whyGoodFit') }}</h3>
         <ul>
-          @for (reason of getLocalizedArray(details.reasons); track reason) {
+          @for (reason of getLocalizedArray(details.reasons); track $index) {
             <li><span aria-hidden="true">✓</span>{{ reason }}</li>
           }
         </ul>

@@ -1,9 +1,10 @@
-import { Component, effect, input, signal } from '@angular/core';
+import { Component, effect, input, signal, ChangeDetectionStrategy } from '@angular/core';
 
 const minimumLoadingMs = 2500;
 
 @Component({
   selector: 'div[appPortalLoadingOverlay]',
+  changeDetection: ChangeDetectionStrategy.Eager,
   template: `
     <div class="matches-content" [class.is-loading]="visible()" [attr.aria-busy]="visible()"
       [attr.inert]="visible() ? '' : null">

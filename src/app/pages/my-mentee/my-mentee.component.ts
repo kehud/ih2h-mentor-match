@@ -1,8 +1,8 @@
-import { Component, DestroyRef, computed, NgZone, OnInit, inject, signal } from '@angular/core';
-import { Auth, onAuthStateChanged } from '@angular/fire/auth';
-import {
-  Firestore, Timestamp, doc, getDocFromServer, onSnapshot, runTransaction, serverTimestamp
-} from '@angular/fire/firestore';
+import { Component, DestroyRef, computed, NgZone, OnInit, inject, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Auth } from '@angular/fire/auth';
+import { onAuthStateChanged } from 'firebase/auth';
+import { Firestore } from '@angular/fire/firestore';
+import { Timestamp, doc, getDocFromServer, onSnapshot, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { Router } from '@angular/router';
 import { AuthService } from '../../services/auth.service';
 import { watchCounterpartProfile } from '../../services/counterpart-profile';
@@ -34,6 +34,7 @@ function matchesAssignment(data: Record<string, unknown> | undefined, assignment
   selector: 'app-my-mentee',
   templateUrl: './my-mentee.component.html',
   imports: [PortalContactComponent, PortalLoadingOverlayComponent, PortalHeaderComponent, PortalProfileComponent, SelectedProfileLayoutComponent],
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['../../components/mentor-portal/portal-page.scss', './my-mentee.component.scss']
 })
 export class MyMenteeComponent implements OnInit {

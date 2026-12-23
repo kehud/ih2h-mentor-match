@@ -1,8 +1,8 @@
 import { Injectable, inject } from '@angular/core';
-import { Auth, authState } from '@angular/fire/auth';
-import {
-  Firestore, Timestamp, collection, doc, docData, getDocFromServer, onSnapshot, query, where
-} from '@angular/fire/firestore';
+import { Auth } from '@angular/fire/auth';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { Firestore } from '@angular/fire/firestore';
+import { Timestamp, collection, doc, getDocFromServer, onSnapshot, query, where } from 'firebase/firestore';
 import { Observable, catchError, combineLatest, distinctUntilChanged, from, map, of, shareReplay, startWith, switchMap } from 'rxjs';
 import { canonicalMentee, type Mentee, type MenteeAccount, type RoleProfile } from '../models/mentee.model';
 import { type SharedProfileFields } from '../models/shared-mentee-profile.model';
@@ -32,10 +32,15 @@ export class MenteeService {
   private readonly firestore = inject(Firestore);
 
   getMenteeSession(): Observable<MenteeSession> {
-    return authState(this.auth).pipe(switchMap(user => {
+    const users = new Observable<User | null>(subscriber => onAuthStateChanged(this.auth, subscriber));
+    return users.pipe(switchMap(user => {
       if (!user) return of({ signedIn: false, mentee: null, ...unknownAssignment, sharedMentor: null, relationshipStatus: 'selected' as const });
 
-      const account$ = (docData(doc(this.firestore, 'users', user.uid)) as Observable<MenteeAccount | undefined>).pipe(
+      const account$ = new Observable<MenteeAccount | undefined>(subscriber =>
+        onSnapshot(doc(this.firestore, 'users', user.uid),
+          snapshot => subscriber.next(snapshot.data() as MenteeAccount | undefined),
+          error => subscriber.error(error))
+      ).pipe(
         catchError(() => of(undefined)),
         shareReplay({ bufferSize: 1, refCount: true })
       );

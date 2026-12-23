@@ -1,13 +1,30 @@
 # MentorMatch changelog
 
-## Canonical mentee ownership (local)
+## Canonical mentee ownership
 
 - Application and rules use `matches.menteeUid` and `users.selection` for ownership and atomic selection, with private user metadata and feedback.
-- Added guarded metadata backfill and updated regression fixtures. Release and legacy retirement are pending.
+- Added guarded metadata backfill and updated regression fixtures. Further retirement requires reconciliation.
 - Updated [admin availability coverage](scripts/test-admin-service.mjs) for a canonical lock without an assignment, and [portal access coverage](scripts/test-mentor-portal.rules.mjs) for a stale legacy projection with and without canonical profile access.
 
 
 ## Unreleased
+
+- [Mentee](src/app/services/matches.service.ts) and [admin](src/app/services/admin.service.ts) readers now use only the mentee view for reasons and areas. [Test-pair creation](scripts/production-test-pair.mjs) omits the two historical maps and accepts intact older fixtures for retries and cleanup. No stored data changed. Added [normalization](src/app/models/match.model.spec.ts), [selected mentee](scripts/test-mentee-selection.mjs) and [admin cache](scripts/test-admin-service.mjs) regression cases for missing views, audience isolation and bilingual content. Execution and deployment are pending.
+
+- Extended the [read-only inventory](scripts/audit-firestore-legacy.mjs) with optional Auth, ownership, assignment, duplicate, descendant, receipt and V3 projection checks. [Archived comparisons](docs/MIGRATION_PLAN.md#phase-3-retirement-evidence) are separate from pending live verification. Syntax checked only. No audit execution or retirement in this pass.
+- Local [dependency update](package.json) and [Node 24 Hosting build](.github/workflows/firebase-hosting-live.yml). Updated Firebase calls, password test isolation, translated list tracking and lazy page styles. The operator reported 50/50 Angular tests passing, a successful production build, zero npm vulnerabilities and no Firebase, NG0956 or component CSS warnings. Initial bundle size, CI and browser verification remain open. No release of these edits is recorded.
+
+- My Mentee reads directional content from the mentor view. Exact recipient disclosures remain a contact fallback. Shared-profile deletion remains blocked pending live parity.
+
+- Added backup-verified retirement for historical mentor status and match aliases. The scoped regression checks that alias cleanup preserves match contents, selection locks and assignments.
+
+- TEST-pair maintenance uses canonical identity and relationship checks. Historical migration and restore workflows run in isolated emulators. The scoped restore rehearsal verifies typed mentee and mentor binding records from a protected backup.
+
+- V2 imports use canonical mentee ownership and profiles. Client access to legacy mentee documents is retired. The cleanup runbook adds a scoped audit and backup-verified cleanup for reconciled legacy records and match aliases.
+
+- Retired client access to the legacy mentor directory and removed directory writes from the V1 importer and reserved TEST fixture. Historical backup and recovery inputs remain available.
+
+- The admin dashboard reads mentor email from canonical user records and names from canonical profiles. V2 import stops creating legacy directory entries. [Dashboard regression cases](scripts/test-admin-service.mjs) and [Firestore access cases](scripts/test-mentor-portal.rules.mjs) cover canonical email and participant denial.
 
 - The transitional directory uses canonical mentor names and the existing admin-only email. Invitation approval requires a provisioned mentor UID, and dispatch verifies Auth without provisioning. Added a read-only assignment audit and updated the portal and invitation regression cases.
 
@@ -99,6 +116,6 @@ The browser, Firestore rules and admin service, import, password reset, and mail
 
 The V2 relationship capabilities are tracked in the [roadmap](ROADMAP.md#v20--relationship-intelligence--proactive-support) and [backlog](BACKLOG.md#v2-features).
 
-## V3 matching candidate
+## V3 matching
 
-Added explicit assignment approval, exact audience match views, approved canonical profiles and guarded V3 import and backfill. Production rollout is pending.
+Added explicit assignment approval, exact audience match views, approved canonical profiles and guarded V3 import and backfill. The operator reports V3 deployed at `bb313bc` and subsequent removal of four legacy collections and 75 legacy fields. Operator scripts run separately from Hosting.

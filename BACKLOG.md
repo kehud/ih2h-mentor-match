@@ -91,6 +91,7 @@ The [transitional rollout](docs/FLOWS.md#transitional-mentor-directory-rollout) 
 - Keep the read-only maintenance login fallback as a separate local change.
 - The operator reported 52/52 Angular tests, 67/67 Firestore tests and a successful production build after fallback removal. The initial bundle warning, Node 24 CI and browser verification remain open.
 - T-021 archived mentor-view parity is verified for both views. For the historical pair, English and Hebrew reasons matched private intake, mentor disclosure and the historical projection. Both area lists matched the projection. For the second pair, the original V3 workbook SHA-256 matched archived intake provenance. The unique pair and rank on Matches row 2 identified four reasons and five areas per language (G2:H2 and K2:L2). All strings and their order matched both checksum-verified December 21 exports at 07:30 and 07:33 UTC. The December 23 inventory contains no values for a fresh comparison.
+- The verified upgrade reported zero npm audit vulnerabilities. Track any new advisories that require incompatible upgrades or lack a compatible fix.
 
 ### Maintenance sequence
 

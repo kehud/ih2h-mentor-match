@@ -7,9 +7,15 @@
 - Updated [admin availability coverage](scripts/test-admin-service.mjs) for a canonical lock without an assignment, and [portal access coverage](scripts/test-mentor-portal.rules.mjs) for a stale legacy projection with and without canonical profile access.
 
 
+## Production root-details retirement (T-021)
+
+The operator confirmed production removal of 142 legacy root fields (`reasons` and `matchedAreas` on 71 match documents) with `verified=true` and zero holds. Backup `backup-e2LFbJ` was used. All 3/3 focused emulator tests passed. The final Firestore rules were restored and verified.
+
+The [retirement tool](scripts/retire-legacy-firestore.mjs) ran separately from Hosting. The [emulator cases](scripts/import-emulator.test.mjs) cover parity, preservation, guard failures and [scoped recovery](scripts/migration-recovery.mjs) including conflicts. Other retirement holds remain open.
+
 ## Unreleased
 
-- [Mentee](src/app/services/matches.service.ts) and [admin](src/app/services/admin.service.ts) readers now use only the mentee view for reasons and areas. [Test-pair creation](scripts/production-test-pair.mjs) omits the two historical maps and accepts intact older fixtures for retries and cleanup. No stored data changed. Added [normalization](src/app/models/match.model.spec.ts), [selected mentee](scripts/test-mentee-selection.mjs) and [admin cache](scripts/test-admin-service.mjs) regression cases for missing views, audience isolation and bilingual content. Execution and deployment are pending.
+- [Mentee](src/app/services/matches.service.ts) and [admin](src/app/services/admin.service.ts) readers now use only the mentee view for reasons and areas. [Test-pair creation](scripts/production-test-pair.mjs) omits the two historical maps and accepts intact older fixtures for retries and cleanup. No stored data changed. Added [normalization](src/app/models/match.model.spec.ts), [selected mentee](scripts/test-mentee-selection.mjs) and [admin cache](scripts/test-admin-service.mjs) regression cases for missing views, audience isolation and bilingual content. The operator reported 52 Angular and 67 Firestore tests passing, a successful build and manual production verification of deployment `51b3de9`.
 
 - Extended the [read-only inventory](scripts/audit-firestore-legacy.mjs) with optional Auth, ownership, assignment, duplicate, descendant, receipt and V3 projection checks. [Archived comparisons](docs/MIGRATION_PLAN.md#phase-3-retirement-evidence) are separate from pending live verification. Syntax checked only. No audit execution or retirement in this pass.
 - Local [dependency update](package.json) and [Node 24 Hosting build](.github/workflows/firebase-hosting-live.yml). Updated Firebase calls, password test isolation, translated list tracking and lazy page styles. The operator reported 50/50 Angular tests passing, a successful production build, zero npm vulnerabilities and no Firebase, NG0956 or component CSS warnings. Initial bundle size, CI and browser verification remain open. No release of these edits is recorded.

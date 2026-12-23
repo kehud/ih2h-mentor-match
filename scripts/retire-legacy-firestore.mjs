@@ -1,11 +1,9 @@
-import { lstatSync, readFileSync } from 'node:fs';
-import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { digest, initializeScriptFirebase } from './firebase-script-utils.mjs';
-import { authInventory, encode, sameFirestoreValue } from './migration-recovery.mjs';
+import { authInventory, encode, sameFirestoreValue, verifyBackup, runRootDetails } from './migration-recovery.mjs';
 import { sharedProfileParity } from './shared-profile-parity.mjs';
 
 const collections = ['mentorSharedProfiles', 'menteeSharedMentorProfiles', 'mentorBindings', 'mentorInvitations', 'mentees', 'mentors', 'matches'];
@@ -15,6 +13,7 @@ const blocked = new Map([
   ['menteeSharedMentorProfiles', 'Keep the historical projection until V3 view, profile, approval and deployed-consumer parity is signed off.'],
   ['mentorInvitations', 'Resend authorization and dispatch still require original receipts and the legacy dispatch gate.']
 ]);
+const rootScope = 'root-details';
 const { values } = parseArgs({ options: {
   live: { type: 'boolean' }, emulator: { type: 'boolean' }, audit: { type: 'boolean' },
   'dry-run': { type: 'boolean' }, apply: { type: 'boolean' }, scope: { type: 'string' },
@@ -26,37 +25,11 @@ function requireState(condition, message) {
 }
 requireState(Boolean(values.live) !== Boolean(values.emulator)
   && [values.audit, values['dry-run'], values.apply].filter(Boolean).length === 1
-  && (values.audit ? !values.scope && !values.backup : collections.includes(values.scope) && values.backup)
+  && (values.audit ? !values.scope && !values.backup : (collections.includes(values.scope) || values.scope === rootScope) && values.backup)
+  && (values.scope !== rootScope || !values['archive-historical'])
   && (values.apply ? values['writers-paused'] && values['consumers-retired']
     && /^[a-f0-9]{64}$/.test(values.confirm ?? '') : values.confirm === undefined),
 'Choose --live or --emulator and --audit, or use --dry-run/--apply with --scope and --backup. Apply requires --confirm, --writers-paused and --consumers-retired.');
-
-function privateFile(filename) {
-  const stat = lstatSync(filename);
-  requireState(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077), 'Use owner-only backup files.');
-  return readFileSync(filename);
-}
-function verifyBackup(directory, target) {
-  const bytes = privateFile(path.join(directory, 'manifest.json'));
-  const manifest = JSON.parse(bytes);
-  const started = Date.parse(manifest.startedAt);
-  const finished = Date.parse(manifest.finishedAt);
-  requireState(manifest.version === 1 && manifest.project === target && manifest.database === '(default)'
-    && started <= finished && finished <= Date.now() && Date.now() - started < 7_200_000, 'A matching fresh backup is required.');
-  const read = name => {
-    const data = privateFile(path.join(directory, name));
-    requireState(digest(data) === manifest.checksums?.[name], 'Backup checksum mismatch.');
-    return JSON.parse(data);
-  };
-  const { documents, missingParents } = read('firestore.json');
-  const accounts = read('auth-metadata.json');
-  const paths = new Map(documents.map(doc => [doc.path, doc]));
-  const uids = new Map(accounts.map(account => [account.uid, account]));
-  requireState(paths.size === documents.length && paths.size === manifest.documents
-    && uids.size === accounts.length && uids.size === manifest.accounts && Array.isArray(missingParents),
-  'Backup manifest counts or descendant inventory do not reconcile.');
-  return { hash: digest(bytes), paths, uids, missingParents };
-}
 
 const same = (left, right) => left !== undefined && right !== undefined && sameFirestoreValue(left, right);
 const norm = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -236,14 +209,10 @@ async function inspect(db, tx, accounts, backup, target) {
     ...(backup && !holds.length && !blocked.has(values.scope) ? { confirmation } : {}) } };
 }
 
-const { app, target } = initializeScriptFirebase({ live: values.live, requireFirestore: true, demoProject: 'demo-legacy-retirement' });
-try {
-  requireState(!values.live || target === 'mentor-mentee-mvp', 'Unexpected live project.');
-  const db = getFirestore(app);
-  db.settings({ useBigInt: true });
+async function runLegacyScope(db, target, app) {
   const backup = values.backup ? verifyBackup(values.backup, target) : undefined;
   const accounts = new Map((await authInventory(getAuth(app))).map(account => [account.uid, account]));
-  const report = await db.runTransaction(async tx => {
+  return db.runTransaction(async tx => {
     const result = await inspect(db, tx, accounts, backup, target);
     if (values.apply) {
       requireState(result.report.confirmation === values.confirm && !result.report.holds.length, 'Cleanup blocked. Review a fresh zero-hold preview.');
@@ -254,6 +223,16 @@ try {
     }
     return { ...result.report, mode: values.apply ? 'apply' : values.audit ? 'audit' : 'dry-run' };
   }, { readOnly: !values.apply });
+}
+
+const { app, target } = initializeScriptFirebase({ live: values.live, requireFirestore: true, demoProject: 'demo-legacy-retirement' });
+try {
+  requireState(!values.live || target === 'mentor-mentee-mvp', 'Unexpected live project.');
+  const db = getFirestore(app);
+  db.settings({ useBigInt: true });
+  const report = values.scope === rootScope
+    ? await runRootDetails(db, target, values.backup, values, 'retire')
+    : await runLegacyScope(db, target, app);
   console.log(JSON.stringify(report, null, 2));
   if (report.holds.length) process.exitCode = 1;
 } catch (error) {

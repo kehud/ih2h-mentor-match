@@ -1,7 +1,7 @@
-import { lstatSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { DocumentReference, FieldValue, GeoPoint, Timestamp, getFirestore } from 'firebase-admin/firestore';
@@ -124,6 +124,193 @@ async function backup(db, auth, target, directoryRoot) {
     repositoryRulesSha256: digest(readFileSync(new URL('../firestore.rules', import.meta.url)))
   }));
   console.log(`Backup complete: ${directory} (${firestore.documents.length} documents, ${accounts.length} Auth accounts)`);
+}
+
+function requireState(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function privateFile(filename) {
+  const stat = lstatSync(filename);
+  requireState(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077), 'Use owner-only backup files.');
+  return readFileSync(filename);
+}
+export function verifyBackup(directory, target, { recovery = false } = {}) {
+  const bytes = privateFile(path.join(directory, 'manifest.json'));
+  const manifest = JSON.parse(bytes);
+  const started = Date.parse(manifest.startedAt);
+  const finished = Date.parse(manifest.finishedAt);
+  requireState(manifest.version === 1 && manifest.project === target && manifest.database === '(default)'
+    && started <= finished && finished <= Date.now() && (recovery || Date.now() - started < 7_200_000), 'A matching fresh backup is required.');
+  const read = name => {
+    const data = privateFile(path.join(directory, name));
+    requireState(digest(data) === manifest.checksums?.[name], 'Backup checksum mismatch.');
+    return JSON.parse(data);
+  };
+  const { documents, missingParents } = read('firestore.json');
+  const accounts = read('auth-metadata.json');
+  const paths = new Map(documents.map(doc => [doc.path, doc]));
+  const uids = new Map(accounts.map(account => [account.uid, account]));
+  requireState(paths.size === documents.length && paths.size === manifest.documents
+    && uids.size === accounts.length && uids.size === manifest.accounts && Array.isArray(missingParents),
+  'Backup manifest counts or descendant inventory do not reconcile.');
+  return { hash: digest(bytes), paths, uids, missingParents, started };
+}
+
+// This is a closed, one-cohort operation. Never decode arbitrary backup fields into writes.
+const rootFields = ['reasons', 'matchedAreas'];
+const rootPath = /^matches\/[^/]+$/;
+const protectedPath = /^(?:users|mentorAssignments)\/[^/]+$|\/(?:mentorView|menteeView)\/[^/]+$/;
+
+function archivedDetails(archive) {
+  const changes = new Map();
+  let empty = 0;
+  for (const [name, record] of archive.paths) {
+    if (!rootPath.test(name)) continue;
+    const fields = record.data.fields;
+    if (!rootFields.some(key => Object.hasOwn(fields, key))) continue;
+    const view = archive.paths.get(name + '/menteeView/details')?.data.fields;
+    const values = {};
+    const blank = rootFields.every(key => fields[key]?.type === 'map' && !Object.keys(fields[key].fields).length);
+    if (blank) empty++;
+    for (const key of rootFields) {
+      const original = fields[key];
+      requireState(original?.type === 'map', 'Both legacy fields must be present as maps.');
+      values[key] = {};
+      if (!blank) {
+        for (const locale of ['en', 'he']) {
+          const list = original.fields[locale];
+          const destination = key + (locale === 'en' ? 'En' : 'He');
+          requireState(list?.type === 'array' && Array.isArray(list.values) && list.values.length > 0
+            && list.values.every(item => typeof item === 'string' && item.trim())
+            && isDeepStrictEqual(list, view?.[destination]), 'Missing or unequal bilingual mentee-view content.');
+          values[key][locale] = list.values;
+        }
+      }
+      requireState(isDeepStrictEqual(encode(values[key]), original), 'Unrecognized legacy field shape.');
+    }
+    changes.set(name, values);
+  }
+  requireState(changes.size === 71 && empty === 1, 'Expected 71 paired roots, 142 fields and exactly one empty pair.');
+  return changes;
+}
+
+function checkRelationships(roots, users, assignments) {
+  const user = new Map(users.map(doc => [doc.id, doc.data()]));
+  const assignment = new Map(assignments.map(doc => [doc.id, doc.data()]));
+  const keys = users.filter(doc => doc.get('role') === 'mentor').map(doc => doc.get('mentorKey'));
+  requireState(new Set(keys).size === keys.length, 'Ambiguous mentor key ownership.');
+  const selected = roots.filter(doc => doc.get('decision') === 'selected');
+  const locked = users.filter(doc => doc.get('selection') !== undefined);
+  requireState(selected.length === locked.length && locked.length === assignments.length,
+    'Selection, assignment and selected match counts differ.');
+  for (const doc of roots) {
+    const { mentorKey, mentorUid, menteeUid, decision } = doc.data();
+    const mentee = user.get(menteeUid);
+    const mentor = user.get(mentorUid);
+    requireState(mentee?.role === 'mentee' && mentor?.role === 'mentor'
+      && typeof mentorKey === 'string' && mentorKey && mentor.mentorKey === mentorKey,
+    'Match ownership is incomplete or inconsistent.');
+    if (decision !== 'selected') continue;
+    const pair = assignment.get(mentorKey);
+    requireState(mentee.selection?.matchId === doc.id && mentee.selection.mentorKey === mentorKey
+      && pair?.matchId === doc.id && pair.menteeUid === menteeUid && pair.mentorUid === mentorUid
+      && pair.assignedAt instanceof Timestamp, 'Selected match, lock or assignment differs.');
+  }
+}
+
+function matchesArchive(doc, record, stripped) {
+  if (!record || !doc.exists || !isDeepStrictEqual(encode(doc.createTime), record.createTime)) return false;
+  const fields = { ...record.data.fields };
+  if (stripped) for (const key of rootFields) delete fields[key];
+  return isDeepStrictEqual(encode(doc.data()), { type: 'map', fields });
+}
+
+export async function runRootDetails(db, target, directory, options, action) {
+  const restore = action === 'restore';
+  const apply = !!options.apply;
+  requireState((restore || action === 'retire') && apply !== !!options['dry-run']
+    && (!apply || (options['writers-paused'] && (restore || options['consumers-retired']))),
+  'Explicit mode, paused writers and retired consumers are required for retirement.');
+  const stat = lstatSync(directory);
+  requireState(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077),
+    'Use an owner-only backup directory.');
+  const archive = verifyBackup(directory, target, { recovery: restore });
+  const changes = archivedDetails(archive);
+  const scope = 'root-details';
+  const plan = { version: 1, target, scope, backup: archive.hash, documents: changes.size,
+    fields: changes.size * rootFields.length, bilingual: 70, empty: 1 };
+  const receiptFile = path.join(directory, 'root-details-retired.json');
+  const receipt = restore ? JSON.parse(privateFile(receiptFile)) : null;
+  const retireHash = digest(json({ ...plan, action: 'retire' }));
+  if (restore) {
+    requireState(receipt?.retirement === retireHash && Array.isArray(receipt.versions)
+      && receipt.versions.length === changes.size
+      && receipt.versions.every(([name, version]) => changes.has(name) && isDeepStrictEqual(version, receipt.versions[0][1]))
+      && digest(privateFile(path.join(directory, 'root-details-retire-preview.json'))) === retireHash,
+      'Retirement receipt does not match this archive.');
+  } else {
+    requireState(!existsSync(receiptFile), 'This backup already has a retirement receipt.');
+  }
+  const versions = new Map(receipt?.versions);
+  const preview = json({ ...plan, action, ...(restore ? { receipt: digest(json(receipt)) } : {}) });
+  const confirmation = digest(preview);
+  const previewFile = path.join(directory, 'root-details-' + action + '-preview.json');
+  if (apply) {
+    requireState(options.confirm === confirmation && digest(privateFile(previewFile)) === confirmation,
+      'Confirmation does not match the reviewed preview.');
+  }
+  const refs = await db.runTransaction(async tx => {
+    const [roots, users, assignments, menteeViews, mentorViews] = await Promise.all([
+      tx.get(db.collection('matches')), tx.get(db.collection('users')), tx.get(db.collection('mentorAssignments')),
+      tx.get(db.collectionGroup('menteeView')), tx.get(db.collectionGroup('mentorView'))
+    ]);
+    const expected = new Set([...archive.paths.keys()].filter(name => rootPath.test(name) || protectedPath.test(name)));
+    const writes = [];
+    for (const group of [roots, users, assignments, menteeViews, mentorViews]) {
+      for (const doc of group.docs) {
+        const name = doc.ref.path;
+        const record = archive.paths.get(name);
+        const patch = changes.get(name);
+        const retired = restore && !!patch;
+        requireState(expected.delete(name) && matchesArchive(doc, record, retired)
+          && isDeepStrictEqual(encode(doc.updateTime), retired ? versions.get(name) : record.updateTime),
+        'Protected data or version differs from the archive or retirement receipt.');
+        if (patch) writes.push({ doc, patch });
+      }
+    }
+    requireState(!expected.size && writes.length === 71, 'Missing protected document or unexpected target count.');
+    checkRelationships(roots.docs, users.docs, assignments.docs);
+    if (!restore) requireState(Date.now() - archive.started < 7_200_000, 'Backup expired during review.');
+    if (apply) {
+      for (const { doc, patch } of writes) {
+        tx.update(doc.ref, restore ? patch : { reasons: FieldValue.delete(), matchedAreas: FieldValue.delete() },
+          { lastUpdateTime: doc.updateTime });
+      }
+    }
+    return writes.map(({ doc }) => doc.ref);
+  }, apply ? { maxAttempts: 1 } : { readOnly: true });
+
+  if (!apply) {
+    requireState(writeOnce(previewFile, preview) || digest(privateFile(previewFile)) === confirmation,
+      'Existing preview differs. Preserve it and investigate.');
+    return { ...plan, action, mode: 'dry-run', holds: [], confirmation };
+  }
+  // Transactions do not return write versions. Pin them before resuming writers.
+  try {
+    const after = await db.getAll(...refs);
+    requireState(after.length === changes.size && after.every(doc =>
+      matchesArchive(doc, archive.paths.get(doc.ref.path), !restore)), 'Post-write verification failed.');
+    if (!restore) {
+      const versions = after.map(doc => [doc.ref.path, encode(doc.updateTime)]);
+      requireState(versions.every(([, version]) => isDeepStrictEqual(version, versions[0][1])),
+        'Post-retirement versions differ.');
+      writeExclusive(receiptFile, json({ retirement: retireHash, versions }));
+    }
+  } catch (error) {
+    throw new Error('Transaction committed. Keep writers paused and reconcile before proceeding. ' + error.message);
+  }
+  return { ...plan, action, mode: 'apply', verified: true, holds: [] };
 }
 
 function byKey(rows, key) {
@@ -490,7 +677,7 @@ export async function plan(db, auth, workbook, workbookHash, ignoredAuthUids = n
     version: 5, project: target, cohort, workbookHash, dateSystem: workbook.dateSystem, applySupported: false, executorCompatible: true,
     counts: Object.fromEntries(backupCollections.map(name => [name, live[name].size])),
     authCount: accounts.length, workbookCounts: Object.fromEntries(Object.entries(workbook.rows).map(([k,v]) => [k,v.length])),
-    // Stable proposal keys and source preconditions; no action is executable in this script.
+    // Historical planning produces proposals only.
     proposals: issues.length ? [] : propose, profileCandidates, checkedMatches, protectedAssignments,
     mentorLinks, legacy, issues, timestampAmbiguities, ...migration,
     sourceVersions: inventoryCollections.flatMap(name => [...live[name].values()].map(precondition)),
@@ -519,13 +706,22 @@ function saveReport(prefix, report, directoryRoot) {
 
 async function main() {
   const { values } = parseArgs({ options: {
-    live: { type: 'boolean' }, emulator: { type: 'boolean' }, backup: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, workbook: { type: 'string' }
+    live: { type: 'boolean' }, emulator: { type: 'boolean' }, backup: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, workbook: { type: 'string' },
+    'restore-root-details': { type: 'string' }, apply: { type: 'boolean' }, confirm: { type: 'string' }, 'writers-paused': { type: 'boolean' }
   } });
-  if (Boolean(values.live) === Boolean(values.emulator) || Number(!!values.backup) + Number(!!values['dry-run']) !== 1
-      || Boolean(values.workbook) !== Boolean(values['dry-run'])) {
-    throw new Error('Usage: node scripts/migration-recovery.mjs (--live | --emulator) (--backup | --dry-run --workbook PATH)');
+  const restore = values['restore-root-details'];
+  requireState(Boolean(values.live) !== Boolean(values.emulator), 'Choose --live or --emulator.');
+  if (restore !== undefined) {
+    requireState(restore && !values.backup && values.workbook === undefined
+      && Boolean(values.apply) !== Boolean(values['dry-run'])
+      && (values.apply ? values['writers-paused'] && /^[a-f0-9]{64}$/.test(values.confirm ?? '') : values.confirm === undefined),
+    'Use --restore-root-details DIR with --dry-run or --apply --confirm HASH --writers-paused.');
+  } else {
+    requireState(!values.apply && !values['writers-paused'] && values.confirm === undefined
+      && Boolean(values.backup) !== Boolean(values['dry-run']) && Boolean(values.workbook) === Boolean(values['dry-run']),
+    'Choose --backup or --dry-run --workbook PATH.');
+    if (values.live && !values.backup) throw new Error('Historical workbook planning is emulator-only.');
   }
-  if (values.live && !values.backup) throw new Error('Historical workbook planning is emulator-only. Live recovery supports backup.');
   const bytes = values.workbook ? readFileSync(values.workbook) : null;
   const workbook = bytes && readMigrationWorkbook(bytes);
   const { app, target } = initializeScriptFirebase({ live: values.live, requireFirestore: true, demoProject: 'demo-mentor-import' });
@@ -537,6 +733,11 @@ async function main() {
     ensurePrivateDirectory(directoryRoot);
     const db = getFirestore(app);
     db.settings({ useBigInt: true });
+    if (restore) {
+      const report = await runRootDetails(db, target, restore, values, 'restore');
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
     const auth = getAuth(app);
     if (values.backup) await backup(db, auth, target, directoryRoot);
     else {

@@ -1129,6 +1129,130 @@ test('historical mentor retirement removes only reviewed aliases before archivin
   }
 });
 
+test('root-details retirement and recovery enforce exact parity and preserve protected documents', async t => {
+  const projectId = 'demo-root-details-' + process.pid;
+  const fixture = initializeApp({ projectId }, projectId);
+  const store = getFirestore(fixture);
+  const env = { ...process.env, GCLOUD_PROJECT: projectId };
+  const command = async (script, ...args) => (await execute(process.execPath,
+    [`scripts/${script}.mjs`, '--emulator', ...args], { env })).stdout;
+  const retire = (directory, ...args) => command('retire-legacy-firestore', '--scope', 'root-details',
+    '--backup', directory, ...args);
+  const restore = (directory, ...args) => command('migration-recovery', '--restore-root-details', directory, ...args);
+  const apply = hash => ['--apply', '--confirm', hash, '--writers-paused', '--consumers-retired'];
+  const rollback = hash => ['--apply', '--confirm', hash, '--writers-paused'];
+  let artifactRoot;
+  async function backup() {
+    const dir = (await command('migration-recovery', '--backup')).match(/Backup complete: (.+) \(/)[1];
+    artifactRoot = path.dirname(dir);
+    return dir;
+  }
+  try {
+    const batch = store.batch();
+    const reason = { en: ['first', 'second'], he: ['א', 'ב'] };
+    const areas = { en: ['career'], he: ['קריירה'] };
+    const detail = { reasonsEn: reason.en, reasonsHe: reason.he, matchedAreasEn: areas.en, matchedAreasHe: areas.he };
+    const assignment = store.doc('mentorAssignments/key0');
+    const lock = store.doc('users/mentee0');
+    const mentorView = store.doc('matches/m0/mentorView/details');
+    const menteeView = store.doc('matches/m0/menteeView/details');
+    const roots = [];
+    for (let i = 0; i < 72; i++) {
+      const ref = store.doc('matches/m' + i);
+      roots.push(ref);
+      const owner = { mentorKey: 'key' + i, mentorUid: 'mentor' + i, menteeUid: 'mentee' + i };
+      batch.create(store.doc('users/' + owner.mentorUid), { role: 'mentor', mentorKey: owner.mentorKey });
+      batch.create(store.doc('users/' + owner.menteeUid), { role: 'mentee',
+        ...(i === 0 ? { selection: { matchId: ref.id, mentorKey: owner.mentorKey } } : {}) });
+      if (i === 0) batch.create(assignment, { ...owner, matchId: ref.id, assignedAt: Timestamp.fromMillis(1000) });
+      batch.create(ref, { ...owner, decision: i === 0 ? 'selected' : 'pending', rank: 1, matchScore: 93,
+        ...(i === 71 ? {} : i === 70 ? { reasons: {}, matchedAreas: {} } : { reasons: reason, matchedAreas: areas }) });
+      if (i !== 70) batch.create(ref.collection('menteeView').doc('details'), detail);
+    }
+    batch.create(mentorView, { reasonsEn: ['mentor only'] });
+    await batch.commit();
+    const directory = await backup();
+    const original = await store.getAll(...roots);
+    const protectedDocs = await store.getAll(assignment, lock, mentorView, menteeView, roots[71]);
+
+    await t.test('rejects incomplete, expired, corrupted and unequal archives', async () => {
+      const invalid = async (edit, pattern) => {
+        const dir = fs.mkdtempSync(path.join(root, 'root-details-'));
+        for (const name of ['manifest.json', 'firestore.json', 'auth-metadata.json']) {
+          fs.copyFileSync(path.join(directory, name), path.join(dir, name));
+        }
+        const manifestFile = path.join(dir, 'manifest.json');
+        const dataFile = path.join(dir, 'firestore.json');
+        const manifest = JSON.parse(fs.readFileSync(manifestFile));
+        const data = JSON.parse(fs.readFileSync(dataFile));
+        const fields = name => data.documents.find(doc => doc.path === name).data.fields;
+        edit(fields, manifest);
+        fs.writeFileSync(dataFile, JSON.stringify(data));
+        manifest.checksums['firestore.json'] = digest(fs.readFileSync(dataFile));
+        fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+        await assert.rejects(retire(dir, '--dry-run'), pattern);
+      };
+      await invalid(fields => {
+        delete fields('matches/m1').reasons;
+        delete fields('matches/m1').matchedAreas;
+      }, /71 paired roots/);
+      await invalid(fields => { delete fields('matches/m0').reasons; }, /Both legacy fields/);
+      await invalid(fields => { fields(menteeView.path).reasonsHe.values.reverse(); }, /unequal bilingual/);
+      await invalid((_, manifest) => { manifest.startedAt = new Date(0).toISOString(); }, /fresh backup/);
+      await invalid((_, manifest) => { manifest.checksums['auth-metadata.json'] = 'bad'; }, /checksum mismatch/);
+    });
+
+    const preview = JSON.parse(await retire(directory, '--dry-run'));
+    assert.deepEqual([preview.documents, preview.fields, preview.empty], [71, 142, 1]);
+    await assert.rejects(retire(directory, ...apply('0'.repeat(64))), /reviewed preview/);
+    await assert.rejects(retire(directory, ...apply(preview.confirmation).slice(0, -1)), /consumers-retired/);
+    await assert.rejects(retire(directory, '--apply', '--confirm', preview.confirmation, '--consumers-retired'), /writers-paused/);
+    await assertDocumentsUnchanged(original);
+    await retire(directory, ...apply(preview.confirmation));
+    for (const doc of await store.getAll(...roots)) {
+      const { reasons, matchedAreas, ...remaining } = original.find(item => item.id === doc.id).data();
+      assert.deepEqual(doc.data(), remaining);
+    }
+    await assertDocumentsUnchanged(protectedDocs);
+    const recovery = JSON.parse(await restore(directory, '--dry-run'));
+    await assert.rejects(restore(directory, '--apply', '--confirm', recovery.confirmation), /writers-paused/);
+    assert.notEqual(recovery.confirmation, preview.confirmation);
+    await assert.rejects(restore(directory, ...rollback(preview.confirmation)), /reviewed preview/);
+    await restore(directory, ...rollback(recovery.confirmation));
+    for (const doc of await store.getAll(...roots)) {
+      assert.deepEqual(doc.data(), original.find(item => item.id === doc.id).data());
+    }
+    await assertDocumentsUnchanged(protectedDocs);
+    await assert.rejects(restore(directory, ...rollback(recovery.confirmation)), /version differs/);
+
+    await t.test('blocks changed views before deletion and concurrent root edits before recovery', async () => {
+      const lockValue = (await lock.get()).data();
+      await lock.update({ selection: FieldValue.delete() });
+      const inconsistent = await backup();
+      await assert.rejects(retire(inconsistent, '--dry-run'), /assignment and selected match counts/);
+      await lock.set(lockValue);
+      const stale = await backup();
+      const reviewed = JSON.parse(await retire(stale, '--dry-run'));
+      await mentorView.update({ reasonsEn: ['changed mentor content'] });
+      await assert.rejects(retire(stale, ...apply(reviewed.confirmation)), /version differs/);
+      assert.deepEqual((await roots[0].get()).data(), original.find(item => item.id === 'm0').data());
+      const fresh = await backup();
+      const approved = JSON.parse(await retire(fresh, '--dry-run'));
+      await retire(fresh, ...apply(approved.confirmation));
+      const undo = JSON.parse(await restore(fresh, '--dry-run'));
+      await roots[1].update({ reasons: { en: ['new content'] } });
+      await assert.rejects(restore(fresh, ...rollback(undo.confirmation)), /version differs/);
+      assert.deepEqual((await roots[1].get()).get('reasons'), { en: ['new content'] });
+      assert.equal((await roots[0].get()).get('matchedAreas'), undefined);
+    });
+  } finally {
+    await deleteApp(fixture);
+    if (artifactRoot && path.basename(artifactRoot).startsWith(projectId + '-emulators-')) {
+      fs.rmSync(artifactRoot, { recursive: true, force: true });
+    }
+  }
+});
+
 test('legacy backup rehearsal restores typed mentee and binding records only in the dedicated emulator', async () => {
   const directory = fs.mkdtempSync(path.join(root, 'legacy-restore-'));
   const stamp = new Timestamp(1_700_000_000, 123_456_000);

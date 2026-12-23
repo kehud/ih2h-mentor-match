@@ -2,7 +2,7 @@
 
 V3 is deployed. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [open checks](../BACKLOG.md#v3-security-and-maintenance).
 
-See [System design](SYSTEM_DESIGN.md), [Database schema](DATABASE_SCHEMA.md), and [Business logic](BUSINESS_LOGIC.md). This runbook covers read-only recovery and the separately gated migration executor.
+See [System design](SYSTEM_DESIGN.md), [Database schema](DATABASE_SCHEMA.md), and [Business logic](BUSINESS_LOGIC.md). This runbook covers read-only audits, backups and separately gated write operations.
 
 ## Phase 3 read-only audit
 
@@ -17,6 +17,41 @@ This recursively lists collections, batches document reads and lists Auth accoun
 The script prints a private JSON path on stdout and aggregate counts on stderr. Keep the owner-only file under `private/architecture-migration/`. Share only aggregate counts. Review `integrity.retirement` for six zeros, `evidence` for current cardinalities, `counts` and `findings` for anomalies, `comparisons` for identity conflicts, and `collections` for unclassified paths and fields. Duplicate counts count affected records. Pseudonyms are local to one report. Successful exit means report creation, not retirement clearance.
 
 Compare against [archived evidence](MIGRATION_PLAN.md#phase-3-retirement-evidence). Missing parents, pending approvals and historical disclosures require context. Confirm any inconsistency against concurrent changes before proposing repairs. The inventory cannot prove consent, password validity, live rules behavior, delivery or deployed consumer retirement.
+
+## Root detail retirement and recovery
+
+**Completed production operation.** The operator confirmed production removal of 142 legacy root fields (`reasons` and `matchedAreas` on 71 match documents) with `verified=true` and zero holds. Backup `backup-e2LFbJ` was used. All 3/3 focused emulator tests passed. The final Firestore rules were restored and verified. The commands below document the completed procedure and conditional recovery. Do not repeat the retirement.
+
+The operator verified Hosting deployment `51b3de9`. Before any live change, rehearse with synthetic records, confirm older consumers are retired, obtain separate approval and pause all writers including login timestamps, imports, admin actions and dispatch. The pause flags are operator attestations. Keep the pause through verification. No rules, accounts or infrastructure changes are required by this scope.
+
+```sh
+firebase emulators:exec --only auth,firestore --project demo-mentor-import 'node --test --test-name-pattern=root-details scripts/import-emulator.test.mjs'
+```
+
+After approval, capture the protected backup and use the printed directory. Both exports must match the manifest, default database, target and counts. Retirement requires a backup started less than two hours ago. Keep all previews and receipts with the owner-only backup.
+
+```sh
+node scripts/migration-recovery.mjs --live --backup
+BACKUP='/absolute/path/from-backup-output'
+node scripts/retire-legacy-firestore.mjs --live --scope root-details --backup "$BACKUP" --dry-run
+```
+
+Require 71 documents, 142 fields, 70 exact bilingual pairs, one empty pair and zero holds. Compare ordered string arrays for both languages against the mentee view only. Every match, user, assignment and both view collections must match the export, including creation and update versions. Selection locks, selected matches and assignments must agree. Any drift stops the operation. The preview writes only a private local file. Review its confirmation independently.
+
+```sh
+node scripts/retire-legacy-firestore.mjs --live --scope root-details --backup "$BACKUP" --apply --confirm "${RETIRE_SHA:?Set reviewed retirement confirmation}" --writers-paused --consumers-retired
+```
+
+The transaction repeats the checks and updates only `matches/{id}.reasons` and `matchedAreas`. Require `verified: true` and preserve `root-details-retired.json`, which pins the 71 post-write versions. If interrupted or verification fails, keep writers paused, inspect the actual outcome and reconcile against the backup before further action. A missing receipt blocks automated recovery. Never fabricate a receipt or retry blindly.
+
+For rollback only, use the original backup and its preview and receipt. The archive may be older than two hours for recovery. Both fields must still be absent on every target, every remaining field must match, and all protected versions must be unchanged. A changed document, even a login timestamp, requires separate reconciliation. Review the distinct restore preview before approving the atomic restoration.
+
+```sh
+node scripts/migration-recovery.mjs --live --restore-root-details "$BACKUP" --dry-run
+node scripts/migration-recovery.mjs --live --restore-root-details "$BACKUP" --apply --confirm "${RESTORE_SHA:?Set reviewed recovery confirmation}" --writers-paused
+```
+
+Require `verified: true` before resuming writers. Recovery restores only the archived map values. It cannot undo newer relationship changes or restore credentials.
 
 The following rollout and cleanup procedures are historical references outside this audit.
 

@@ -30,7 +30,7 @@ The four roots total 88 removed documents. The 75 fields were occurrences of two
 
 The 23 December production inventory counted 72 matches, 71 mentee views and two mentor views. Each root field occurred 71 times. The 70 populated bilingual copies had no reported mentee-view mismatch. One pair of empty maps supplied no content to compare. Mentor content has separate provenance and cannot be inferred from these counts.
 
-Local readers now ignore both root fields. Until deployment, older clients may still consume them. Keep the 142 occurrences and historical recovery readers intact. Before any separately approved retirement, verify deployed consumers, repeat parity against a fresh protected export and establish scoped recovery. Rolling back the local reader change requires no data rewrite while the original fields remain.
+The operator confirmed deployment `51b3de9` and manual production verification. Both archived mentor views have independent source parity. The [root-details procedure](FLOWS.md#root-detail-retirement-and-recovery) uses only the matching mentee view for root comparisons. The operator confirmed production removal of 142 legacy root fields (`reasons` and `matchedAreas` on 71 match documents) with `verified=true` and zero holds. Backup `backup-e2LFbJ` was used. All 3/3 focused emulator tests passed. The final Firestore rules were restored and verified. Retain the original backup, reviewed preview and retirement receipt for conflict-checked recovery. Other retirement holds remain in force. Before reverting to any client that requires root fields after removal, verify scoped recovery under a write pause.
 
 ### Recovery and retirement limits
 

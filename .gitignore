@@ -47,5 +47,6 @@ private/
 .env
 .env.*
 .firebase/
+.v3-handoff.*/
 firebase-debug.log
 firestore-debug.log

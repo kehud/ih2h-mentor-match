@@ -18,6 +18,50 @@ The script prints a private JSON path on stdout and aggregate counts on stderr. 
 
 Compare against [archived evidence](MIGRATION_PLAN.md#phase-3-retirement-evidence). Missing parents, pending approvals and historical disclosures require context. Confirm any inconsistency against concurrent changes before proposing repairs. The inventory cannot prove consent, password validity, live rules behavior, delivery or deployed consumer retirement.
 
+## Historical mentor projection
+
+Local tooling only. The audited inventory is one `mentorSharedProfiles/{mentorKey}` and zero `menteeSharedMentorProfiles`. The reverse scope remains inactive and blocked. Generic audits retain the hold. The dedicated path requires independent operator evidence. It does not discover deployed consumers automatically.
+
+1. Rehearse on isolated emulators with a synthetic approved pair and a fresh backup. Check rejection of stale approval, changed text or contact, extra records, descendants, a reverse projection, missing evidence and a recovery collision. Verify an exact round trip including the original approval and assignment timestamps.
+2. Review deployed portals, rules, trusted publication, fixture cleanup and external jobs. Confirm no active reader requires the projection and no writer can recreate it. Preserve historical readers. Review the original consent, current authorization and protected archive retention separately. Stop on any uncertainty.
+3. Pause client and privileged writers including account maintenance. Verify the pause and create a new protected backup. The script checks Auth and child listings outside the transaction. Keep writers paused until the final result is verified.
+4. Place an owner-only `consumer-review.json` in that backup directory. Record `target` (the backup manifest project), `scope` (`mentorSharedProfiles`), `backup` (SHA-256 of the manifest file), `release` (reviewed deployment), `evidence` (private review reference), numeric `activeReaders` and `activeWriters` (both zero), and Boolean `rulesChecked`, `consentPreserved` and `archiveRetained` (all true). Never store personal data or raw consent in the review. Use its SHA-256 as REVIEW_SHA. Keep the original review and archive together.
+5. Preview with `retire-legacy-firestore.mjs --scope mentorSharedProfiles --backup "$BACKUP" --dry-run` and the target and review flags below. Require one document, zero reverse documents and zero holds. Only after separate authorization replace `--dry-run` with `--apply --writers-paused --confirm "$RETIRE_SHA"`. Retirement requires a backup less than two hours old.
+6. For rollback only, use `migration-recovery.mjs --restore-mentor-shared-profile "$BACKUP" --dry-run` with the same flags and original directory. Review current consent again. Recovery requires the original preview and receipt, unchanged protected versions and an absent target. Use a separate recovery confirmation for apply. Restoration creates the original document only and cannot grant V3 access.
+
+Both tools require a target (`--emulator` or `--live`) and `--consumer-review "$REVIEW_SHA" --consumers-retired --consent-reviewed`. For emulators use the same explicit demo project for every step. Preserve the private previews and `mentorSharedProfiles-retired.json`. On interruption or failed verification keep writers paused and reconcile before retrying. Never fabricate evidence.
+
+## Recommendation lookup retirement
+
+Prepared locally for T-021 and T-023. No production retirement is recorded. The active app, rules and V3 importer do not require lookups. Retain historical migration and recovery evidence. Confirm all external consumers and older fixture writers are retired. Rehearse before requesting separate production approval.
+
+```sh
+firebase emulators:exec --only auth,firestore --project demo-mentor-import 'node --test --test-name-pattern=recommendationAccess scripts/import-emulator.test.mjs'
+```
+
+Pause client and privileged writers, including Auth account maintenance. Verify the pause and keep it through post-write checks. Auth checks and descendant listings occur outside the transaction. The flags attest to the pause and consumer review. Use a new backup created after root-detail retirement, never the earlier root-detail archive.
+
+```sh
+node scripts/migration-recovery.mjs --live --backup
+BACKUP='/absolute/path/from-backup-output'
+node scripts/retire-legacy-firestore.mjs --live --scope recommendationAccess --backup "$BACKUP" --dry-run
+```
+
+Require 71 exact childless `mentorProfiles/{mentorUid}/recommendationAccess/{menteeUid}` records with only `matchId`, consistent canonical pairs and zero holds. Review the local preview. Apply rechecks the backup (under two hours old), identities, protected versions, locks, views and assignments. Only the 71 reviewed children can be deleted.
+
+```sh
+node scripts/retire-legacy-firestore.mjs --live --scope recommendationAccess --backup "$BACKUP" --apply --confirm "${RETIRE_SHA:?Set reviewed retirement hash}" --writers-paused --consumers-retired
+```
+
+Require `verified: true` and retain the private previews, backup and `recommendationAccess-retired.json`. If interrupted, missing evidence or uncertain outcome, keep writers paused and reconcile before acting. For separately approved recovery only, use the same archive. Recovery requires all lookups absent, no children and unchanged protected evidence. Review the independent confirmation before applying. Recovery uses atomic creates and never overwrites a document.
+
+```sh
+node scripts/migration-recovery.mjs --live --restore-recommendation-access "$BACKUP" --dry-run
+node scripts/migration-recovery.mjs --live --restore-recommendation-access "$BACKUP" --apply --confirm "${RESTORE_SHA:?Set reviewed recovery hash}" --writers-paused
+```
+
+Verify the result before restoring and verifying final rules and resuming privileged writers. No invitation or shared-profile retirement is authorized by this scope.
+
 ## Root detail retirement and recovery
 
 **Completed production operation.** The operator confirmed production removal of 142 legacy root fields (`reasons` and `matchedAreas` on 71 match documents) with `verified=true` and zero holds. Backup `backup-e2LFbJ` was used. All 3/3 focused emulator tests passed. The final Firestore rules were restored and verified. The commands below document the completed procedure and conditional recovery. Do not repeat the retirement.

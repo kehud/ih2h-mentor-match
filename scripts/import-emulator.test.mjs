@@ -1253,6 +1253,219 @@ test('root-details retirement and recovery enforce exact parity and preserve pro
   }
 });
 
+test('recommendationAccess retirement and recovery require 71 exact childless canonical lookups', async () => {
+  const projectId = 'demo-lookups-' + process.pid;
+  const fixture = initializeApp({ projectId }, projectId);
+  const store = getFirestore(fixture);
+  const env = { ...process.env, GCLOUD_PROJECT: projectId };
+  const command = async (script, ...args) => (await execute(process.execPath,
+    [`scripts/${script}.mjs`, '--emulator', ...args], { env })).stdout;
+  let artifactRoot;
+  async function backup() {
+    const dir = (await command('migration-recovery', '--backup')).match(/Backup complete: (.+) \(/)[1];
+    artifactRoot = path.dirname(dir);
+    return dir;
+  }
+  const retire = (dir, ...args) => command('retire-legacy-firestore', '--scope', 'recommendationAccess', '--backup', dir, ...args);
+  const recover = (dir, ...args) => command('migration-recovery', '--restore-recommendation-access', dir, ...args);
+  const apply = hash => ['--apply', '--writers-paused', '--confirm', hash];
+  try {
+    const batch = store.batch();
+    const lookups = [];
+    const accounts = [];
+    for (let i = 0; i < 72; i++) {
+      const role = i ? 'mentee' : 'mentor';
+      const uid = 'u' + i;
+      const email = uid + '@example.test';
+      accounts.push({ uid, email });
+      batch.create(store.doc('users/' + uid), { role, email, ...(i === 0 ? { mentorKey: 'key' } : {}),
+        ...(i === 1 ? { selection: { mentorKey: 'key', matchId: 'm1' } } : {}) });
+      batch.create(store.doc(role + 'Profiles/' + uid), { uid });
+      if (!i) continue;
+      const ref = store.doc('mentorProfiles/u0/recommendationAccess/' + uid);
+      lookups.push(ref);
+      batch.create(ref, { matchId: 'm' + i });
+      batch.create(store.doc('matches/m' + i), { menteeUid: uid, mentorUid: 'u0', mentorKey: 'key',
+        decision: i === 1 ? 'selected' : 'pending', rank: 1 });
+    }
+    const imported = await getAuth(fixture).importUsers(accounts);
+    assert.equal(imported.successCount, 72);
+    batch.create(store.doc('mentorAssignments/key'), { menteeUid: 'u1', mentorUid: 'u0', matchId: 'm1',
+      assignedAt: Timestamp.fromMillis(1000) });
+    batch.create(store.doc('matches/m1/mentorView/details'), { reasonsEn: ['mentor only'] });
+    batch.create(store.doc('matches/m1/menteeView/details'), { reasonsEn: ['mentee only'] });
+    await batch.commit();
+    const protectedDocs = await store.getAll(...['users/u1', 'mentorProfiles/u0', 'menteeProfiles/u1',
+      'matches/m1', 'mentorAssignments/key', 'matches/m1/mentorView/details', 'matches/m1/menteeView/details']
+      .map(name => store.doc(name)));
+    const dir = await backup();
+    const preview = JSON.parse(await retire(dir, '--dry-run'));
+    assert.equal(preview.documents, 71);
+    await assert.rejects(retire(dir, ...apply(preview.confirmation)), /consumers-retired/);
+    await assert.rejects(retire(dir, ...apply('0'.repeat(64)), '--consumers-retired'), /reviewed preview/);
+    const child = lookups[0].collection('history').doc('record');
+    await child.create({ keep: true });
+    await assert.rejects(retire(dir, ...apply(preview.confirmation), '--consumers-retired'), /descendants/);
+    await child.delete();
+    assert.equal((await store.collectionGroup('recommendationAccess').get()).size, 71);
+    const result = JSON.parse(await retire(dir, ...apply(preview.confirmation), '--consumers-retired'));
+    assert.equal(result.verified, true);
+    assert.equal((await store.collectionGroup('recommendationAccess').get()).size, 0);
+    await assertDocumentsUnchanged(protectedDocs);
+    const undo = JSON.parse(await recover(dir, '--dry-run'));
+    assert.notEqual(undo.confirmation, preview.confirmation);
+    await assert.rejects(recover(dir, ...apply(preview.confirmation)), /reviewed preview/);
+    await lookups[0].create({ matchId: 'conflict' });
+    await assert.rejects(recover(dir, ...apply(undo.confirmation)), /restore collision/);
+    assert.equal((await lookups[0].get()).get('matchId'), 'conflict');
+    await lookups[0].delete();
+    assert.equal(JSON.parse(await recover(dir, ...apply(undo.confirmation))).verified, true);
+    for (const doc of await store.getAll(...lookups)) {
+      assert.deepEqual(doc.data(), { matchId: 'm' + doc.id.slice(1) });
+    }
+    await assertDocumentsUnchanged(protectedDocs);
+    await lookups[0].set({ matchId: 'm1', extra: true });
+    await assert.rejects(retire(await backup(), '--dry-run'), /matchId-only/);
+    await lookups[0].set({ matchId: 'missing' });
+    await assert.rejects(retire(await backup(), '--dry-run'), /canonical pair/);
+    await lookups[0].delete();
+    await assert.rejects(retire(await backup(), '--dry-run'), /exactly 71/);
+  } finally {
+    await deleteApp(fixture);
+    if (artifactRoot && path.basename(artifactRoot).startsWith(projectId + '-emulators-')) {
+      fs.rmSync(artifactRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test('mentorSharedProfiles retirement and recovery preserve consent and reject unsafe changes', async t => {
+  const projectId = 'demo-projection-' + process.pid;
+  const fixture = initializeApp({ projectId }, projectId);
+  const store = getFirestore(fixture);
+  const env = { ...process.env, GCLOUD_PROJECT: projectId };
+  const command = async (script, ...args) => (await execute(process.execPath,
+    [`scripts/${script}.mjs`, '--emulator', ...args], { env })).stdout;
+  const source = store.doc('mentorSharedProfiles/key');
+  const reverse = store.doc('menteeSharedMentorProfiles/key');
+  const assignment = store.doc('mentorAssignments/key');
+  const view = store.doc('matches/pair/mentorView/details');
+  const disclosure = assignment.collection('disclosures').doc('mentor');
+  const assignedAt = new Timestamp(1700000000, 123456000);
+  const approvedAt = new Timestamp(1700000100, 654321000);
+  const pair = { mentorUid: 'mentor', menteeUid: 'mentee' };
+  const identity = { ...pair, assignedAt, matchId: 'pair' };
+  const contact = { email: 'mentee@example.test', phone: '+15550101010' };
+  const reasons = { matchReasonsEn: 'Career\nGrowth', matchReasonsHe: 'קריירה' };
+  const legacy = { ...pair, ...contact, ...reasons, assignedAt, approvedAt, displayName: 'Example',
+    sharedInterestsEn: 'Design', sharedInterestsHe: 'עיצוב' };
+  const details = { reasonsEn: ['Career', 'Growth'], reasonsHe: ['קריירה'],
+    matchedAreasEn: ['Design'], matchedAreasHe: ['עיצוב'] };
+  const protectedRefs = [assignment, view, disclosure, ...['users/mentor', 'users/mentee',
+    'mentorProfiles/mentor', 'menteeProfiles/mentee', 'matches/pair', 'matches/pair/menteeView/details']
+    .map(name => store.doc(name))];
+  let artifactRoot;
+  async function prepare(overrides = {}) {
+    const dir = (await command('migration-recovery', '--backup')).match(/Backup complete: (.+) \(/)[1];
+    artifactRoot = path.dirname(dir);
+    const manifest = fs.readFileSync(path.join(dir, 'manifest.json'));
+    const review = JSON.stringify({ target: JSON.parse(manifest).project, scope: 'mentorSharedProfiles',
+      backup: digest(manifest), release: 'emulator', evidence: 'synthetic consumer review',
+      activeReaders: 0, activeWriters: 0, rulesChecked: true, consentPreserved: true,
+      archiveRetained: true, ...overrides });
+    fs.writeFileSync(path.join(dir, 'consumer-review.json'), review, { mode: 0o600, flag: 'wx' });
+    const flags = ['--consumer-review', digest(review), '--consumers-retired', '--consent-reviewed'];
+    return {
+      dir,
+      retire: (...args) => command('retire-legacy-firestore', '--scope', 'mentorSharedProfiles',
+        '--backup', dir, ...flags, ...args),
+      restore: (...args) => command('migration-recovery', '--restore-mentor-shared-profile', dir, ...flags, ...args)
+    };
+  }
+  const apply = hash => ['--apply', '--writers-paused', '--confirm', hash];
+  try {
+    const batch = store.batch();
+    for (const role of ['mentor', 'mentee']) {
+      const email = role + '@example.test';
+      await getAuth(fixture).createUser({ uid: role, email });
+      batch.create(store.doc('users/' + role), { role, email, ...(role === 'mentor'
+        ? { mentorKey: 'key' } : { selection: { mentorKey: 'key', matchId: 'pair' } }) });
+      batch.create(store.doc(role + 'Profiles/' + role), { uid: role, displayName: 'Example' });
+    }
+    batch.create(store.doc('matches/pair'), { ...pair, mentorKey: 'key', decision: 'selected', rank: 1 });
+    batch.create(assignment, { ...identity, accessState: 'approved', accessFor: identity,
+      accessChangedAt: approvedAt, accessChangedBy: 'operator' });
+    batch.create(view, details);
+    batch.create(store.doc('matches/pair/menteeView/details'), { reasonsEn: ['Other audience'] });
+    batch.create(disclosure, { ...contact, ...reasons, approvedAt, assignedAt, matchId: 'pair' });
+    batch.create(source, legacy);
+    await batch.commit();
+
+    await t.test('mentorSharedProfiles rejects unsafe consumers, inventory, consent and parity', async () => {
+      const unsafe = await prepare({ activeReaders: 1 });
+      await assert.rejects(unsafe.retire('--dry-run'), /consumer and consent review/);
+      const reviewed = await prepare();
+      await assert.rejects(command('retire-legacy-firestore', '--scope', 'mentorSharedProfiles',
+        '--backup', reviewed.dir, '--dry-run'), /Choose --live/);
+      await reverse.create({ historical: true });
+      await assert.rejects(reviewed.retire('--dry-run'), /inventory or descendants/);
+      await reverse.delete();
+      const child = source.collection('history').doc('event');
+      await child.create({ preserve: true });
+      await assert.rejects(reviewed.retire('--dry-run'), /inventory or descendants/);
+      await child.delete();
+      await assignment.update({ accessState: 'revoked' });
+      await assert.rejects((await prepare()).retire('--dry-run'), /approval missing, revoked or stale/);
+      await assignment.update({ accessState: 'approved' });
+      await disclosure.update({ phone: '+15550109999' });
+      await assert.rejects((await prepare()).retire('--dry-run'), /recipient-approved values disagree/);
+      await disclosure.update({ phone: contact.phone });
+      await view.update({ matchedAreasHe: ['שונה'] });
+      await assert.rejects((await prepare()).retire('--dry-run'), /parity failed/);
+      await view.set(details);
+      assert.deepEqual((await source.get()).data(), legacy);
+    });
+
+    await t.test('mentorSharedProfiles rechecks versions and removes only the approved projection', async () => {
+      const stale = await prepare();
+      const preview = JSON.parse(await stale.retire('--dry-run'));
+      await source.update({ displayName: 'Changed' });
+      await assert.rejects(stale.retire(...apply(preview.confirmation)), /Projection changed/);
+      assert.equal((await source.get()).get('displayName'), 'Changed');
+      await source.set(legacy);
+    });
+
+    await t.test('mentorSharedProfiles restores exact consent without overwriting newer records', async () => {
+      const before = await store.getAll(...protectedRefs);
+      const { retire, restore } = await prepare();
+      const plan = JSON.parse(await retire('--dry-run'));
+      assert.deepEqual([plan.documents, plan.reverseDocuments, plan.holds], [1, 0, []]);
+      await assert.rejects(retire('--apply', '--confirm', plan.confirmation), /writers-paused/);
+      await assert.rejects(retire(...apply('0'.repeat(64))), /reviewed projection preview/);
+      assert.deepEqual((await source.get()).data(), legacy);
+      assert.equal(JSON.parse(await retire(...apply(plan.confirmation))).verified, true);
+      assert.equal((await source.get()).exists, false);
+      await assertDocumentsUnchanged(before);
+      const undo = JSON.parse(await restore('--dry-run'));
+      assert.notEqual(undo.confirmation, plan.confirmation);
+      await assert.rejects(restore(...apply(plan.confirmation)), /reviewed projection preview/);
+      await source.create({ preserve: true });
+      await assert.rejects(restore(...apply(undo.confirmation)), /inventory or descendants/);
+      assert.deepEqual((await source.get()).data(), { preserve: true });
+      await source.delete();
+      assert.equal(JSON.parse(await restore(...apply(undo.confirmation))).verified, true);
+      assert.deepEqual((await source.get()).data(), legacy);
+      assert.equal((await reverse.get()).exists, false);
+      await assertDocumentsUnchanged(before);
+      await assert.rejects(restore(...apply(undo.confirmation)), /inventory or descendants/);
+    });
+  } finally {
+    await deleteApp(fixture);
+    if (artifactRoot && path.basename(artifactRoot).startsWith(projectId + '-emulators-')) {
+      fs.rmSync(artifactRoot, { recursive: true, force: true });
+    }
+  }
+});
+
 test('legacy backup rehearsal restores typed mentee and binding records only in the dedicated emulator', async () => {
   const directory = fs.mkdtempSync(path.join(root, 'legacy-restore-'));
   const stamp = new Timestamp(1_700_000_000, 123_456_000);

@@ -32,6 +32,14 @@ The 23 December production inventory counted 72 matches, 71 mentee views and two
 
 The operator confirmed deployment `51b3de9` and manual production verification. Both archived mentor views have independent source parity. The [root-details procedure](FLOWS.md#root-detail-retirement-and-recovery) uses only the matching mentee view for root comparisons. The operator confirmed production removal of 142 legacy root fields (`reasons` and `matchedAreas` on 71 match documents) with `verified=true` and zero holds. Backup `backup-e2LFbJ` was used. All 3/3 focused emulator tests passed. The final Firestore rules were restored and verified. Retain the original backup, reviewed preview and retirement receipt for conflict-checked recovery. Other retirement holds remain in force. Before reverting to any client that requires root fields after removal, verify scoped recovery under a write pause.
 
+### Historical projection status
+
+The [historical mentor projection](FLOWS.md#historical-mentor-projection) has a separate local procedure and receipt. Its rehearsal and production disposition are pending. The reverse projection is inactive. Neither scope can be restored using a lookup or root-detail receipt.
+
+### Recommendation lookup status
+
+The 71 archived lookups remain pending a separate [retirement and recovery procedure](FLOWS.md#recommendation-lookup-retirement). Only the lookup children are in scope. Parent profiles, canonical matches, directional views, assignments, selection locks and Auth accounts remain unchanged. Keep the historical cutover and original archives for reconciliation. The preceding root-detail receipt cannot authorize this operation.
+
 ### Recovery and retirement limits
 
 `migration-recovery.mjs` exports typed Firestore values and paginated Auth metadata separately. It cannot restore passwords or prove a consistent cross-service instant. Checksums verify file agreement with the local manifest. The stored rules hash identifies repository rules only.

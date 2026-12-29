@@ -1,6 +1,8 @@
 # Operational flows and migration runbook
 
-V3 is deployed. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [open checks](../BACKLOG.md#v3-security-and-maintenance).
+The rollout steps below are historical. For the selection flow and a separate proposed meeting flow, see [Mentor Platform 2.0](MENTOR_PLATFORM_2.md#current-selection-and-proposed-reporting).
+
+The operator verified production Hosting and final rules after V3 cutover. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [maintenance history](../BACKLOG.md#v3-security-and-maintenance).
 
 See [System design](SYSTEM_DESIGN.md), [Database schema](DATABASE_SCHEMA.md), and [Business logic](BUSINESS_LOGIC.md). This runbook covers read-only audits, backups and separately gated write operations.
 

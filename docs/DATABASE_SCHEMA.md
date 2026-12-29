@@ -1,6 +1,8 @@
 # Database schema and Excel V2 contract
 
-V3 is deployed. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [open checks](../BACKLOG.md#v3-security-and-maintenance).
+Use the [V3 storage section](#v3-access-and-storage) for current paths. The [2.0 collection options](MENTOR_PLATFORM_2.md#proposed-storage-options-only) are unapproved and grant no client access.
+
+The operator verified production Hosting and final rules after V3 cutover. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [maintenance history](../BACKLOG.md#v3-security-and-maintenance).
 
 See [System design](SYSTEM_DESIGN.md), [Business logic](BUSINESS_LOGIC.md), and [Flows](FLOWS.md).
 

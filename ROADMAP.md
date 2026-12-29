@@ -12,23 +12,23 @@ Support mentors and mentees after matching. Capture useful signals through light
 
 | ID | Approved feature | Intended outcome |
 | --- | --- | --- |
-| F-001 | Mentor Portal | Give mentors a home for their relationship, next actions, and support options. |
-| F-002 | Meeting Tracking | Let either participant record a meeting with minimal effort and reconcile duplicate reports. |
+| F-001 | Mentor Portal | Give mentors next actions and first-call support. Help both participants clarify mutual commitment and reach human support. |
+| F-002 | Meeting Tracking | Let either participant record the first and subsequent meetings with minimal effort and reconcile duplicate reports. |
 | F-003 | Relationship Feedback | Let each participant share brief feedback with clear visibility and follow-up expectations. |
 | F-004 | Red Flag | Let participants raise sensitive concerns and route them to authorized human reviewers. |
 | F-005 | Pause & Resume | Record temporary pauses and resumptions with clear status and history. |
 | F-006 | Relationship Timeline | Show relevant meeting, goal, and status events with role-appropriate visibility. |
-| F-007 | Admin Dashboard | Extend the existing matching dashboard with relationship activity and staff follow-up. |
-| F-008 | Support Case Management | Give authorized staff a workflow to own, track, and resolve support cases. |
+| F-007 | Admin Dashboard | Extend cohort and mentor availability views with Mentor Pool review, relationship activity and staff follow-up. |
+| F-008 | Support Case Management | Let either participant request human help and authorized staff own, track and resolve cases. |
 | F-009 | Smart Notifications | Send actionable reminders that reflect relationship state and mentor responsibility. |
 | F-010 | Relationship Analytics | Report reviewed relationship indicators with definitions, coverage, and limitations. |
-| F-011 | Shared Goals | Let participants agree on goals and update progress together. |
+| F-011 | Shared Goals | Support personal goals alongside shared goals that participants agree on and update together. |
 | F-012 | Mentor Copilot | Offer optional, reviewable suggestions for mentors to adapt before acting. |
-| F-013 | Smart Rematching | Help staff review rematch options and approve any resulting assignment change. |
+| F-013 | Smart Rematching | Help staff review rematch options against Mentor Pool eligibility and current availability and approve any resulting assignment change. |
 | F-014 | Weekly Digest | Summarize relevant relationship activity and next steps for approved recipients. |
 | F-015 | Continuous Learning | Use reviewed outcome patterns to propose improvements to the program. |
 
-Complete the [maintenance sequence](BACKLOG.md#v3-security-and-maintenance) before resuming the 15 approved Mentor Platform 2.0 features.
+V3 migration, security maintenance and production cutover are complete. Portal and dashboard milestones below cover part of F-001 and F-007. See the [assessment and proposed phases](docs/MENTOR_PLATFORM_2.md) before planning the remaining work.
 
 ### Mentor Portal MVP Phase 1
 
@@ -53,7 +53,7 @@ confirmation. Track successful delivery and follow-up per assignment.
 
 ### Database Architecture & Migration
 
-V3 is deployed. Four legacy collections and 75 legacy fields were removed. Remaining ownership, importer and security checks are open. The earlier migration objectives below provide historical context.
+V3 is deployed. Four legacy collections and 75 legacy fields were removed. Production Hosting and final rules were verified. Separate retirement and invitation-tool decisions retain their own gates. The earlier migration objectives below provide historical context.
 
 Move mentors and mentees toward symmetric profiles keyed by their Firebase
 Auth UIDs. Make the assignment the source of truth for the active
@@ -76,6 +76,8 @@ invitation backend for authorized operators. Preserve Gmail delivery,
 secure password setup, and duplicate-send and reconciliation safeguards.
 
 ## Product constraints
+
+- Provide full Hebrew and English (HE/EN) support across all 15 features, including participant and staff workflows and outgoing communications. Apply the [shared acceptance criteria](BACKLOG.md#v2-features) in every phase.
 
 - Keep routine reporting short. Let either participant report a meeting and count a shared meeting only once, even when both participants report it.
 - Set the expectation that mentors initiate contact and follow up more proactively. Keep reporting and support access available to both participants.

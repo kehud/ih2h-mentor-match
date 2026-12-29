@@ -1,6 +1,8 @@
 # Business logic
 
-V3 is deployed. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [open checks](../BACKLOG.md#v3-security-and-maintenance).
+Connected records portal access. It establishes neither a meeting nor relationship quality. Likes and passes describe recommendations. Under the [2.0 scope](MENTOR_PLATFORM_2.md), either participant may report a meeting, duplicate reports count once and inactivity alone cannot establish distress. Sensitive interventions require human review.
+
+The operator verified production Hosting and final rules after V3 cutover. The final V3 section takes precedence over earlier rollout and recovery material. The operator reports four legacy collections and 75 legacy fields removed. Historical inventories and commands do not establish current data or authorize another migration. See the [maintenance history](../BACKLOG.md#v3-security-and-maintenance).
 
 See [System design](SYSTEM_DESIGN.md), [Database schema and Excel V2](DATABASE_SCHEMA.md), and [Flows](FLOWS.md).
 

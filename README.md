@@ -1,6 +1,6 @@
 # Ih2hMentorMatch
 
-V3 is deployed. See the [V3 workbook contract](docs/EXCEL_V3.md) and [assignment access rules](docs/DATABASE_SCHEMA.md#v3-access-and-storage). The operator reports four legacy collections and 75 legacy fields removed. Further cleanup requires a separate audit and approval.
+The operator verified production Hosting and final Firestore rules after V3 cutover. Start with the [Mentor Platform 2.0 assessment](docs/MENTOR_PLATFORM_2.md) for feature coverage, diagrams and proposed phases. See the [V3 workbook contract](docs/EXCEL_V3.md) and [assignment access rules](docs/DATABASE_SCHEMA.md#v3-access-and-storage). The operator reports four legacy collections and 75 legacy fields removed. Further cleanup requires a separate audit and approval.
 
 ## Local maintenance
 

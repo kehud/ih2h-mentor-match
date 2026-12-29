@@ -1,5 +1,9 @@
 # Repository instructions
 
+Inspect relevant files and instructions before editing. Keep changes focused and avoid unrelated refactoring. Use direct file access only. Never run commands, tests, builds, deployments, migrations, commits or pushes. Provide verification commands for the user to run. Never change production data or security rules without explicit approval.
+
+For [Mentor Platform 2.0](docs/MENTOR_PLATFORM_2.md), separate approved scope from proposals and deployed behavior. Minimize Firestore reads and writes. Update relevant tests and documentation with each implementation.
+
 Maintain these root documents whenever a relevant product, technical, testing, or release change is made:
 
 - [ROADMAP.md](ROADMAP.md) records version scope, approved features, and product constraints. Update it when an approved product decision changes scope or direction.

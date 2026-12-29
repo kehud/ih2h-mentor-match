@@ -313,6 +313,311 @@ export async function runRootDetails(db, target, directory, options, action) {
   return { ...plan, action, mode: 'apply', verified: true, holds: [] };
 }
 
+const lookupPath = /^mentorProfiles\/([^/]+)\/recommendationAccess\/([^/]+)$/;
+const roleProfilePath = /^(?:mentorProfiles|menteeProfiles)\/[^/]+$/;
+
+function archivedLookups(archive) {
+  const records = new Map();
+  const ids = new Set();
+  const touchesLookup = name => name.split('/').some((part, i) => i % 2 === 0 && part === 'recommendationAccess');
+  requireState(!archive.missingParents.some(touchesLookup), 'Missing lookup parent or descendants in backup.');
+  for (const [name, record] of archive.paths) {
+    if (!touchesLookup(name)) continue;
+    const parts = lookupPath.exec(name);
+    requireState(parts, 'Unexpected lookup path or descendant in backup.');
+    const [, mentorUid, menteeUid] = parts;
+    const matchId = record.data?.fields?.matchId;
+    requireState(typeof matchId === 'string' && matchId.trim() && !matchId.includes('/')
+      && !ids.has(matchId) && isDeepStrictEqual(record.data, encode({ matchId })),
+    'Expected unique matchId-only lookup payloads.');
+    ids.add(matchId);
+    const match = archive.paths.get('matches/' + matchId)?.data.fields;
+    requireState(match?.mentorUid === mentorUid && match.menteeUid === menteeUid,
+      'Lookup does not match canonical pair.');
+    for (const [role, uid] of [['mentor', mentorUid], ['mentee', menteeUid]]) {
+      const user = archive.paths.get('users/' + uid)?.data.fields;
+      const profile = archive.paths.get(role + 'Profiles/' + uid)?.data.fields;
+      const account = archive.uids.get(uid);
+      requireState(user?.role === role && profile?.uid === uid && account && emailKey(user.email)
+        && emailKey(user.email) === emailKey(account.email)
+        && (role !== 'mentor' || (typeof user.mentorKey === 'string' && user.mentorKey
+          && user.mentorKey === match.mentorKey)), 'Lookup identity or canonical profile mismatch.');
+    }
+    records.set(name, { matchId });
+  }
+  requireState(records.size === 71, 'Expected exactly 71 recommendationAccess records.');
+  return records;
+}
+
+// Firestore document deletion does not cascade. Listing children is outside the
+// transaction, so the operator must keep privileged writers paused throughout.
+async function checkLookupChildren(refs) {
+  for (let offset = 0; offset < refs.length; offset += 10) {
+    const children = await Promise.all(refs.slice(offset, offset + 10).map(ref => ref.listCollections()));
+    requireState(children.every(group => !group.length), 'Lookup has descendants. Stop and reconcile.');
+  }
+}
+
+export async function runRecommendationAccess(db, target, directory, options, action, app) {
+  const restore = action === 'restore';
+  const apply = !!options.apply;
+  requireState((restore || action === 'retire') && apply !== !!options['dry-run']
+    && (!apply || (options['writers-paused'] && (restore || options['consumers-retired']))),
+  'Explicit mode, paused writers and retired consumers are required for retirement.');
+  const stat = lstatSync(directory);
+  requireState(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077),
+    'Use an owner-only backup directory.');
+  const archive = verifyBackup(directory, target, { recovery: restore });
+  const records = archivedLookups(archive);
+  const refs = [...records.keys()].map(name => db.doc(name));
+  const scope = 'recommendationAccess';
+  const plan = { version: 1, target, scope, backup: archive.hash, documents: records.size };
+  const retireHash = digest(json({ ...plan, action: 'retire' }));
+  const previewPath = verb => path.join(directory, scope + '-' + verb + '-preview.json');
+  const receiptFile = path.join(directory, scope + '-retired.json');
+  const receipt = restore ? privateFile(receiptFile) : null;
+  if (restore) {
+    requireState(digest(privateFile(previewPath('retire'))) === retireHash
+      && receipt.toString() === json({ retirement: retireHash, verifiedAbsent: 71 }),
+    'Retirement evidence does not match this archive.');
+  } else {
+    requireState(!existsSync(receiptFile), 'This backup already has a retirement receipt.');
+  }
+  const preview = json({ ...plan, action, ...(restore ? { receipt: digest(receipt) } : {}) });
+  const confirmation = digest(preview);
+  if (apply) {
+    requireState(options.confirm === confirmation && digest(privateFile(previewPath(action))) === confirmation,
+      'Confirmation does not match the reviewed preview.');
+  }
+  // Auth is outside Firestore transactions. Limit revalidation to the paired UIDs.
+  const uids = [...new Set(refs.flatMap(ref => [ref.parent.parent.id, ref.id]))];
+  const auth = getAuth(app);
+  for (let i = 0; i < uids.length; i += 100) {
+    const ids = uids.slice(i, i + 100);
+    const { users } = await auth.getUsers(ids.map(uid => ({ uid })));
+    requireState(users.length === ids.length && users.every(user => {
+      const before = archive.uids.get(user.uid);
+      return before && emailKey(user.email) === emailKey(before.email) && user.disabled === before.disabled
+        && user.metadata.creationTime === before.metadata.creationTime;
+    }), 'Auth ownership differs from backup.');
+  }
+  await checkLookupChildren(refs);
+  await db.runTransaction(async tx => {
+    const [roots, users, assignments, ...others] = await Promise.all([
+      ...['matches', 'users', 'mentorAssignments', 'mentorProfiles', 'menteeProfiles']
+        .map(name => tx.get(db.collection(name))),
+      ...['menteeView', 'mentorView', scope].map(name => tx.get(db.collectionGroup(name)))
+    ]);
+    const lookups = others.pop();
+    requireState(lookups.size === (restore ? 0 : 71), 'Unexpected live lookup count or restore collision.');
+    const expected = new Set([...archive.paths.keys()].filter(name =>
+      rootPath.test(name) || protectedPath.test(name) || roleProfilePath.test(name)
+      || (!restore && records.has(name))));
+    for (const group of [roots, users, assignments, ...others, lookups]) {
+      for (const doc of group.docs) {
+        const name = doc.ref.path;
+        const record = archive.paths.get(name);
+        requireState(expected.delete(name) && matchesArchive(doc, record, false)
+          && isDeepStrictEqual(encode(doc.updateTime), record.updateTime),
+        'Lookup or protected record differs from backup.');
+      }
+    }
+    requireState(!expected.size, 'Protected documents missing.');
+    checkRelationships(roots.docs, users.docs, assignments.docs);
+    const pairs = new Set();
+    for (const doc of roots.docs) {
+      const pair = JSON.stringify([doc.get('mentorUid'), doc.get('menteeUid')]);
+      requireState(!pairs.has(pair), 'Ambiguous canonical match pair.');
+      pairs.add(pair);
+    }
+    if (!restore) requireState(Date.now() - archive.started < 7_200_000, 'Backup expired during review.');
+    if (!apply) return;
+    if (restore) {
+      for (const ref of refs) tx.create(ref, records.get(ref.path));
+    } else {
+      for (const doc of lookups.docs) {
+        requireState(records.has(doc.ref.path), 'Unreviewed lookup path.');
+        tx.delete(doc.ref, { lastUpdateTime: doc.updateTime });
+      }
+    }
+  }, apply ? { maxAttempts: 1 } : { readOnly: true });
+  if (!apply) {
+    requireState(writeOnce(previewPath(action), preview) || digest(privateFile(previewPath(action))) === confirmation,
+      'Existing preview differs. Preserve it and investigate.');
+    return { ...plan, action, mode: 'dry-run', holds: [], confirmation };
+  }
+  try {
+    const after = await db.collectionGroup(scope).get();
+    requireState(after.size === (restore ? records.size : 0) && after.docs.every(doc =>
+      records.has(doc.ref.path) && isDeepStrictEqual(doc.data(), records.get(doc.ref.path))),
+    'Lookup post-write verification failed.');
+    await checkLookupChildren(refs);
+    if (!restore) writeExclusive(receiptFile, json({ retirement: retireHash, verifiedAbsent: records.size }));
+  } catch (error) {
+    throw new Error('Transaction committed. Keep writers paused and reconcile. ' + error.message);
+  }
+  return { ...plan, action, mode: 'apply', verified: true, holds: [] };
+}
+
+// Preserve the original approval evidence exactly. Never use a live profile to
+// reconstruct an old projection or to grant access during rollback.
+const sharedScope = 'mentorSharedProfiles';
+const reverseScope = 'menteeSharedMentorProfiles';
+const sharedScopes = [sharedScope, reverseScope];
+const sharedPath = name => name.split('/').some((segment, i) => i % 2 === 0 && sharedScopes.includes(segment));
+
+function archivedProjection(archive) {
+  const entries = [...archive.paths].filter(([name]) => sharedPath(name));
+  requireState(entries.length === 1 && /^mentorSharedProfiles\/[^/]+$/.test(entries[0][0])
+    && !archive.missingParents.some(sharedPath), 'Expected one mentor projection, no reverse projections or descendants.');
+  const [name, record] = entries[0];
+  const data = Object.fromEntries(Object.entries(record.data.fields).map(([key, value]) => {
+    if (key === 'approvedAt' || key === 'assignedAt') {
+      requireState(value?.type === 'timestamp', 'Missing typed consent or assignment evidence.');
+      return [key, new Timestamp(value.seconds, value.nanoseconds)];
+    }
+    requireState(typeof value === 'string' && value.trim(), 'Unexpected archived projection value.');
+    return [key, value];
+  }));
+  requireState(isDeepStrictEqual(encode(data), record.data)
+    && data.approvedAt instanceof Timestamp && data.assignedAt instanceof Timestamp
+    && data.approvedAt.toMillis() >= data.assignedAt.toMillis()
+    && [data.menteeUid, data.mentorUid].every(uid => uid && !uid.includes('/'))
+    && data.mentorUid !== data.menteeUid, 'Incomplete archived projection identity or consent.');
+  return { name, record, data };
+}
+
+async function checkProjectionInventory(db, ref, present) {
+  // listDocuments includes missing parents that still own descendants.
+  const [forward, reverse, children] = await Promise.all([
+    db.collection(sharedScope).listDocuments(), db.collection(reverseScope).listDocuments(), ref.listCollections()
+  ]);
+  requireState(!reverse.length && !children.length && forward.length === Number(present)
+    && (!present || forward[0].path === ref.path), 'Projection inventory or descendants changed.');
+}
+
+export async function runSharedProjection(db, target, directory, options, action, app) {
+  const restore = action === 'restore';
+  const apply = !!options.apply;
+  requireState((restore || action === 'retire') && apply !== !!options['dry-run']
+    && (!apply || options['writers-paused']) && options['consumers-retired'] && options['consent-reviewed']
+    && /^[a-f0-9]{64}$/.test(options['consumer-review'] ?? ''),
+  'Require consumer review SHA-256, retired consumers, consent review and paused writers for apply.');
+  const stat = lstatSync(directory);
+  requireState(stat.isDirectory() && stat.uid === process.getuid() && !(stat.mode & 0o077),
+    'Use an owner-only backup directory.');
+  const archive = verifyBackup(directory, target, { recovery: restore });
+  const { name, record, data: legacy } = archivedProjection(archive);
+  const ref = db.doc(name);
+  const key = ref.id;
+  const { mentorUid, menteeUid } = legacy;
+  const reviewBytes = privateFile(path.join(directory, 'consumer-review.json'));
+  const review = JSON.parse(reviewBytes);
+  requireState(digest(reviewBytes) === options['consumer-review'] && review.target === target
+    && review.scope === sharedScope && review.backup === archive.hash
+    && typeof review.release === 'string' && review.release.trim()
+    && typeof review.evidence === 'string' && review.evidence.trim()
+    && review.activeReaders === 0 && review.activeWriters === 0 && review.rulesChecked === true
+    && review.consentPreserved === true && review.archiveRetained === true,
+  'Missing or conflicting deployed consumer and consent review.');
+  const plan = { version: 1, target, scope: sharedScope, backup: archive.hash, documents: 1,
+    reverseDocuments: 0, consumerReview: digest(reviewBytes), source: digest(name) };
+  const previewPath = verb => path.join(directory, sharedScope + '-' + verb + '-preview.json');
+  const receiptPath = path.join(directory, sharedScope + '-retired.json');
+  const retirePreview = json({ ...plan, action: 'retire' });
+  const receipt = json({ retirement: digest(retirePreview), verifiedAbsent: true });
+  if (restore) {
+    requireState(privateFile(previewPath('retire')).toString() === retirePreview
+      && privateFile(receiptPath).toString() === receipt, 'Invalid projection retirement evidence.');
+  } else {
+    requireState(!existsSync(receiptPath), 'Projection retirement already recorded.');
+  }
+  const preview = restore ? json({ ...plan, action, receipt: digest(receipt) }) : retirePreview;
+  const confirmation = digest(preview);
+  if (apply) requireState(options.confirm === confirmation && digest(privateFile(previewPath(action))) === confirmation,
+    'Confirmation does not match the reviewed projection preview.');
+
+  const { sharedProfileParity } = await import('./shared-profile-parity.mjs');
+  const { users: accounts } = await getAuth(app).getUsers([{ uid: mentorUid }, { uid: menteeUid }]);
+  requireState(accounts.length === 2 && accounts.every(account => {
+    const saved = archive.uids.get(account.uid);
+    return saved && !saved.disabled && !account.disabled && emailKey(saved.email)
+      && emailKey(saved.email) === emailKey(account.email)
+      && emailKey(account.email) === emailKey(archive.paths.get('users/' + account.uid)?.data.fields.email)
+      && saved.metadata.creationTime === account.metadata.creationTime;
+  }), 'Participant Auth evidence changed.');
+  await checkProjectionInventory(db, ref, !restore);
+  await db.runTransaction(async tx => {
+    const [forward, reverse, roots, users, assignments, ...views] = await Promise.all([
+      ...sharedScopes.map(scope => tx.get(db.collectionGroup(scope))),
+      ...['matches', 'users', 'mentorAssignments'].map(collection => tx.get(db.collection(collection))),
+      ...['menteeView', 'mentorView'].map(collection => tx.get(db.collectionGroup(collection)))
+    ]);
+    requireState(!reverse.size && forward.size === Number(!restore), 'Unexpected shared projection count.');
+    if (!restore) {
+      const source = forward.docs[0];
+      requireState(source.ref.path === name && matchesArchive(source, record, false)
+        && isDeepStrictEqual(encode(source.updateTime), record.updateTime), 'Projection changed since backup.');
+    }
+    const expected = new Set([...archive.paths.keys()].filter(path => rootPath.test(path) || protectedPath.test(path)));
+    const byPath = new Map();
+    for (const group of [roots, users, assignments, ...views]) {
+      for (const doc of group.docs) {
+        const saved = archive.paths.get(doc.ref.path);
+        requireState(expected.delete(doc.ref.path) && matchesArchive(doc, saved, false)
+          && isDeepStrictEqual(encode(doc.updateTime), saved.updateTime), 'Protected relationship or view changed.');
+        byPath.set(doc.ref.path, doc.data());
+      }
+    }
+    requireState(!expected.size, 'Protected records missing.');
+    checkRelationships(roots.docs, users.docs, assignments.docs);
+    const assignment = byPath.get('mentorAssignments/' + key);
+    requireState(assignment?.mentorUid === mentorUid && assignment.menteeUid === menteeUid
+      && assignment.assignedAt.isEqual(legacy.assignedAt) && assignment.accessState === 'approved'
+      && isDeepStrictEqual(assignment.accessFor, { mentorUid, menteeUid, matchId: assignment.matchId,
+        assignedAt: assignment.assignedAt }), 'Assignment approval missing, revoked or stale.');
+    const [profile, mentorProfile, disclosure] = await tx.getAll(db.doc('menteeProfiles/' + menteeUid),
+      db.doc('mentorProfiles/' + mentorUid), db.doc('mentorAssignments/' + key + '/disclosures/' + mentorUid));
+    for (const doc of [profile, mentorProfile, disclosure]) {
+      const saved = archive.paths.get(doc.ref.path);
+      requireState(matchesArchive(doc, saved, false) && isDeepStrictEqual(encode(doc.updateTime), saved.updateTime),
+        'Canonical profile or approved disclosure missing or changed.');
+    }
+    requireState(mentorProfile.get('uid') === mentorUid && disclosure.get('matchId') === assignment.matchId
+      && disclosure.get('assignedAt') instanceof Timestamp && disclosure.get('assignedAt').isEqual(legacy.assignedAt)
+      && disclosure.get('approvedAt') instanceof Timestamp, 'Disclosure is not bound to the approved recipient.');
+    for (const field of ['email', 'phone', 'matchReasonsEn', 'matchReasonsHe']) {
+      if (legacy[field] !== undefined && disclosure.get(field) !== undefined) {
+        requireState(legacy[field] === disclosure.get(field), 'Historical and recipient-approved values disagree.');
+      }
+    }
+    const matchPath = 'matches/' + assignment.matchId;
+    const parity = sharedProfileParity({ v3: true, mentorFacing: true, mentorKey: key, legacy, assignment,
+      mentor: byPath.get('users/' + mentorUid), mentee: byPath.get('users/' + menteeUid),
+      profile: profile.data(), match: byPath.get(matchPath), disclosure: disclosure.data(),
+      view: byPath.get(matchPath + '/mentorView/details') });
+    requireState(!parity.length, 'Projection parity failed. Preserve the original and review the audit.');
+    if (!restore) requireState(Date.now() - archive.started < 7_200_000, 'Backup expired during review.');
+    if (apply && restore) tx.create(ref, legacy);
+    if (apply && !restore) tx.delete(ref, { lastUpdateTime: forward.docs[0].updateTime });
+  }, apply ? { maxAttempts: 1 } : { readOnly: true });
+  if (!apply) {
+    requireState(writeOnce(previewPath(action), preview) || digest(privateFile(previewPath(action))) === confirmation,
+      'Existing projection preview differs. Stop and reconcile.');
+    return { ...plan, action, mode: 'dry-run', holds: [], confirmation };
+  }
+  try {
+    await checkProjectionInventory(db, ref, restore);
+    const after = await ref.get();
+    requireState(restore ? after.exists && isDeepStrictEqual(encode(after.data()), record.data) : !after.exists,
+      'Unexpected projection after commit.');
+    if (!restore) writeExclusive(receiptPath, receipt);
+  } catch (error) {
+    throw new Error('Transaction committed. Keep writers paused and reconcile. ' + error.message);
+  }
+  return { ...plan, action, mode: 'apply', verified: true, holds: [] };
+}
+
 function byKey(rows, key) {
   const index = new Map();
   for (const row of rows) {
@@ -707,15 +1012,25 @@ function saveReport(prefix, report, directoryRoot) {
 async function main() {
   const { values } = parseArgs({ options: {
     live: { type: 'boolean' }, emulator: { type: 'boolean' }, backup: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, workbook: { type: 'string' },
-    'restore-root-details': { type: 'string' }, apply: { type: 'boolean' }, confirm: { type: 'string' }, 'writers-paused': { type: 'boolean' }
+    'restore-root-details': { type: 'string' }, 'restore-recommendation-access': { type: 'string' },
+    'restore-mentor-shared-profile': { type: 'string' }, 'consent-reviewed': { type: 'boolean' },
+    'consumers-retired': { type: 'boolean' }, 'consumer-review': { type: 'string' },
+    apply: { type: 'boolean' }, confirm: { type: 'string' }, 'writers-paused': { type: 'boolean' }
   } });
-  const restore = values['restore-root-details'];
+  const lookupBackup = values['restore-recommendation-access'];
+  requireState(lookupBackup === undefined || values['restore-root-details'] === undefined, 'Choose one recovery scope.');
+  const projectionBackup = values['restore-mentor-shared-profile'];
+  const otherBackup = lookupBackup ?? values['restore-root-details'];
+  requireState(projectionBackup === undefined
+    ? !values['consent-reviewed'] && !values['consumers-retired'] && values['consumer-review'] === undefined
+    : otherBackup === undefined, 'Select only one restore scope and its review flags.');
+  const restore = projectionBackup ?? otherBackup;
   requireState(Boolean(values.live) !== Boolean(values.emulator), 'Choose --live or --emulator.');
   if (restore !== undefined) {
     requireState(restore && !values.backup && values.workbook === undefined
       && Boolean(values.apply) !== Boolean(values['dry-run'])
       && (values.apply ? values['writers-paused'] && /^[a-f0-9]{64}$/.test(values.confirm ?? '') : values.confirm === undefined),
-    'Use --restore-root-details DIR with --dry-run or --apply --confirm HASH --writers-paused.');
+    'Choose one restore directory with --dry-run or --apply --confirm HASH --writers-paused.');
   } else {
     requireState(!values.apply && !values['writers-paused'] && values.confirm === undefined
       && Boolean(values.backup) !== Boolean(values['dry-run']) && Boolean(values.workbook) === Boolean(values['dry-run']),
@@ -734,7 +1049,8 @@ async function main() {
     const db = getFirestore(app);
     db.settings({ useBigInt: true });
     if (restore) {
-      const report = await runRootDetails(db, target, restore, values, 'restore');
+      const recover = projectionBackup ? runSharedProjection : lookupBackup ? runRecommendationAccess : runRootDetails;
+      const report = await recover(db, target, restore, values, 'restore', app);
       console.log(JSON.stringify(report, null, 2));
       return;
     }

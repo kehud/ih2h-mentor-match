@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { profileFields, sharedProfileParity } from './shared-profile-parity.mjs';
+import { verifiedReceipt } from './invitation-receipt.mjs';
 import { DocumentReference, getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { ensurePrivateDirectory, initializeScriptFirebase, mentorIdentityCompatible } from './firebase-script-utils.mjs';
 import { authInventory, encode, outputRoot, project, sameFirestoreValue } from './migration-recovery.mjs';
@@ -401,7 +402,8 @@ function inspectIntegrity(documents, accounts) {
       }
       if (data.invitationId !== undefined) {
         const job = get('invitations', data.invitationId);
-        const receipt = job?.dispatchable === true ? job : get('mentorInvitations', data.invitationId);
+        const receipt = job?.kind === 'mentor' && job.dispatchable === true ? job
+          : job?.recipientUid === mentorUid ? verifiedReceipt(job) : undefined;
         if (!receipt || receipt.mentorKey !== id || receipt.menteeUid !== menteeUid
           || !sameFirestoreValue(receipt.assignedAt, assignedAt)) review('invitation-pointer-conflict');
       }
@@ -412,7 +414,7 @@ function inspectIntegrity(documents, accounts) {
         || copy.history !== JSON.stringify(encode(data))) review('missing-or-different-receipt-copy');
       if (data.state !== 'sent') review('legacy-dispatch-review');
     } else if (root === 'invitations' && data.kind === 'mentor') {
-      if (data.dispatchable === false && !get('mentorInvitations', id)) review('history-without-original');
+      if (data.dispatchable === false && !verifiedReceipt(data)) review('unverified-canonical-receipt');
       if (data.dispatchable === true && ['approved', 'preparing', 'sending', 'uncertain', 'failed'].includes(data.state)) {
         const assignment = get('mentorAssignments', data.mentorKey);
         if (assignment?.invitationId !== id || assignment.accessState !== 'approved'
@@ -421,7 +423,7 @@ function inspectIntegrity(documents, accounts) {
       }
       if (data.resendOf) {
         const previous = get('invitations', data.resendOf);
-        const receipt = previous?.dispatchable === true ? previous : get('mentorInvitations', data.resendOf);
+        const receipt = previous?.kind === 'mentor' && previous.dispatchable === true ? previous : verifiedReceipt(previous);
         if (receipt?.state !== 'sent' || receipt.mentorKey !== data.mentorKey || receipt.menteeUid !== data.menteeUid
           || !sameFirestoreValue(receipt.assignedAt, data.assignedAt)
           || email(receipt.recipient) !== email(data.recipient)) review('resend-ancestry-conflict');
@@ -470,7 +472,7 @@ try {
     comparisons: compare(snapshot.documents),
     deletionBlockers: [
       'Retain shared projections pending V3 parity, consent, archive and deployed-consumer review.',
-      'Resend verification, collision protection, and reconciliation still use original invitation receipts.',
+      'Verify canonical sent receipts and retired legacy workers before releasing the original invitation hold.',
       'Legacy aliases, historical tooling, and rollback evidence require separate dependency verification.'
     ]
   };

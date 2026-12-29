@@ -175,16 +175,10 @@ service cloud.firestore {
              && user.data.get('canApproveInvitations', false) == true;
     }
 
-    match /mentorInvitations/{id} {
-      allow get: if invitationOperator();
-      allow list, write: if false;
-    }
-
     match /invitations/{id} {
       allow get: if invitationOperator();
       allow create: if invitationOperator()
                     && validApprovalRequest(id, request.resource.data)
-                    && !exists(/databases/$(database)/documents/mentorInvitations/$(id))
                     && validApproval(id, request.resource.data);
       allow list, update, delete: if false;
     }
@@ -197,22 +191,28 @@ service cloud.firestore {
              && previous.recipient == invitation.recipient;
     }
 
-    function sameSentInvitation(invitation, id) {
+    function sameSentInvitation(invitation, id, assignment) {
       let previous = get(/databases/$(database)/documents/invitations/$(id));
-      return previous != null && previous.data.get('dispatchable', false) == true
-             ? previous.data.kind == 'mentor' && sentInvitationMatches(invitation, previous.data)
-             : (previous == null || (previous.data.kind == 'mentor'
-                && previous.data.dispatchable == false && previous.data.sourcePath == 'mentorInvitations/' + id))
-               && sentInvitationMatches(invitation, get(/databases/$(database)/documents/mentorInvitations/$(id)).data);
+      return previous != null && previous.data.kind == 'mentor'
+             && (previous.data.dispatchable == true
+                 ? sentInvitationMatches(invitation, previous.data)
+                 : previous.data.dispatchable == false
+                   && previous.data.recipientUid == assignment.mentorUid
+                   && previous.data.history is string && previous.data.history.size() > 0
+                   && previous.data.sentReceipt.invitedAt is timestamp
+                   && previous.data.sentReceipt.invitedAt == assignment.invitedAt
+                   && previous.data.sentReceipt.messageId is string && previous.data.sentReceipt.messageId.size() > 0
+                   && previous.data.sentReceipt.sender is string && previous.data.sentReceipt.sender.size() > 0
+                   && sentInvitationMatches(invitation, previous.data.sentReceipt));
     }
 
     function validInvitationStart(invitation, assignment) {
       return 'resendOf' in invitation
-             ? invitation.resendOf is string
+             ? invitation.resendOf is string && invitation.resendOf.matches('[a-zA-Z0-9]{20}')
                && assignment.get('invitationId', null) == invitation.resendOf
                && assignment.get('invitationState', '') == 'sent'
                && assignment.get('invitedAt', null) is timestamp
-               && sameSentInvitation(invitation, invitation.resendOf)
+               && sameSentInvitation(invitation, invitation.resendOf, assignment)
              : !('invitationId' in assignment);
     }
 

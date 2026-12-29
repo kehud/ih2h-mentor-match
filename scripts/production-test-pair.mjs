@@ -76,11 +76,12 @@ try {
     [`mentorProfiles/${mentor.uid}`, { uid: mentor.uid, displayName: mentor.name }],
     [`matches/${matchId}`, { menteeUid: mentee.uid, mentorUid: mentor.uid, mentorKey, rank: 1,
       matchScore: 0, decision: 'pending', generatedAt: createdAt, mentorDisplayName: mentor.name,
-      mentorBio: {}, mentorProfessionalBackground: {}, mentorInterests: {} }],
-    [`mentorProfiles/${mentor.uid}/recommendationAccess/${mentee.uid}`, { matchId }]
+      mentorBio: {}, mentorProfessionalBackground: {}, mentorInterests: {} }]
   ]);
-  const refs = [...records.keys()].map(name => db.doc(name));
-  const allowedPaths = new Set(records.keys());
+  // Older fixtures may still own this exact child. Validate it but never provision it.
+  const lookup = db.doc(`mentorProfiles/${mentor.uid}/recommendationAccess/${mentee.uid}`);
+  const refs = [...records.keys()].map(name => db.doc(name)).concat(lookup);
+  const allowedPaths = new Set(refs.map(ref => ref.path));
 
   async function checkAccounts() {
     return Promise.all([mentee, mentor].map(async entry => {
@@ -108,7 +109,7 @@ try {
           if (data[field] instanceof Timestamp) delete data[field];
         }
       }
-      const expected = records.get(snapshot.ref.path);
+      const expected = snapshot.ref.path === lookup.path ? { matchId } : records.get(snapshot.ref.path);
       // Older receipts created both empty maps. Never accept populated or unrelated fields.
       const historicalMatch = snapshot.ref.path === `matches/${matchId}`
         && isDeepStrictEqual(data, { ...expected, reasons: {}, matchedAreas: {} });
@@ -156,7 +157,7 @@ try {
     await checkAccounts();
     await db.runTransaction(async tx => {
       for (const snapshot of await checkFirestore(tx)) {
-        if (!snapshot.exists) tx.create(snapshot.ref, records.get(snapshot.ref.path));
+        if (!snapshot.exists && records.has(snapshot.ref.path)) tx.create(snapshot.ref, records.get(snapshot.ref.path));
       }
     });
     for (const entry of [mentee, mentor]) console.log(`${entry.name}\nEmail: ${entry.email}\nPassword: ${entry.password}`);

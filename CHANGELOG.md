@@ -15,6 +15,10 @@ The [retirement tool](scripts/retire-legacy-firestore.mjs) ran separately from H
 
 ## Unreleased
 
+- Prepared [single-projection retirement](scripts/retire-legacy-firestore.mjs) and [scoped recovery](scripts/migration-recovery.mjs) with typed consent preservation, exact inventory checks and a required private consumer review. The reverse projection remains inactive. Rehearsal and production execution are pending.
+
+- Prepared [recommendation lookup retirement](scripts/retire-legacy-firestore.mjs) and [create-only recovery](scripts/migration-recovery.mjs) for 71 verified lookup children. [Test-pair maintenance](scripts/production-test-pair.mjs) no longer provisions lookups and preserves historical cleanup. The [focused emulator case](scripts/import-emulator.test.mjs) covers counts, payloads, ownership, descendants, approvals, protected records and recovery collisions. Rehearsal and production execution are pending.
+
 - [Mentee](src/app/services/matches.service.ts) and [admin](src/app/services/admin.service.ts) readers now use only the mentee view for reasons and areas. [Test-pair creation](scripts/production-test-pair.mjs) omits the two historical maps and accepts intact older fixtures for retries and cleanup. No stored data changed. Added [normalization](src/app/models/match.model.spec.ts), [selected mentee](scripts/test-mentee-selection.mjs) and [admin cache](scripts/test-admin-service.mjs) regression cases for missing views, audience isolation and bilingual content. The operator reported 52 Angular and 67 Firestore tests passing, a successful build and manual production verification of deployment `51b3de9`.
 
 - Extended the [read-only inventory](scripts/audit-firestore-legacy.mjs) with optional Auth, ownership, assignment, duplicate, descendant, receipt and V3 projection checks. [Archived comparisons](docs/MIGRATION_PLAN.md#phase-3-retirement-evidence) are separate from pending live verification. Syntax checked only. No audit execution or retirement in this pass.

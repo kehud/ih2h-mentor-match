@@ -3,30 +3,37 @@ import { deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { digest, initializeScriptFirebase } from './firebase-script-utils.mjs';
-import { authInventory, encode, sameFirestoreValue, verifyBackup, runRootDetails } from './migration-recovery.mjs';
+import { authInventory, encode, sameFirestoreValue, verifyBackup, runRootDetails, runRecommendationAccess } from './migration-recovery.mjs';
 import { sharedProfileParity } from './shared-profile-parity.mjs';
+import { runSharedProjection } from './migration-recovery.mjs';
 
 const collections = ['mentorSharedProfiles', 'menteeSharedMentorProfiles', 'mentorBindings', 'mentorInvitations', 'mentees', 'mentors', 'matches'];
 const aliases = ['menteeId', 'mentorId'];
 const blocked = new Map([
   ['mentorSharedProfiles', 'Keep the historical projection until V3 view, profile, approval and deployed-consumer parity is signed off.'],
   ['menteeSharedMentorProfiles', 'Keep the historical projection until V3 view, profile, approval and deployed-consumer parity is signed off.'],
-  ['mentorInvitations', 'Resend authorization and dispatch still require original receipts and the legacy dispatch gate.']
+  ['mentorInvitations', 'Retain original receipts pending verified canonical receipt backfill, deployed cutover and recovery review.']
 ]);
 const rootScope = 'root-details';
+const lookupScope = 'recommendationAccess';
+const projectionScope = 'mentorSharedProfiles';
 const { values } = parseArgs({ options: {
   live: { type: 'boolean' }, emulator: { type: 'boolean' }, audit: { type: 'boolean' },
   'dry-run': { type: 'boolean' }, apply: { type: 'boolean' }, scope: { type: 'string' },
   backup: { type: 'string' }, confirm: { type: 'string' }, 'writers-paused': { type: 'boolean' },
-  'consumers-retired': { type: 'boolean' }, 'archive-historical': { type: 'boolean' }
+  'consumers-retired': { type: 'boolean' }, 'archive-historical': { type: 'boolean' },
+  'consent-reviewed': { type: 'boolean' }, 'consumer-review': { type: 'string' }
 } });
 function requireState(condition, message) {
   if (!condition) throw new Error(message);
 }
 requireState(Boolean(values.live) !== Boolean(values.emulator)
   && [values.audit, values['dry-run'], values.apply].filter(Boolean).length === 1
-  && (values.audit ? !values.scope && !values.backup : (collections.includes(values.scope) || values.scope === rootScope) && values.backup)
-  && (values.scope !== rootScope || !values['archive-historical'])
+  && (values.audit ? !values.scope && !values.backup : [...collections, rootScope, lookupScope, projectionScope].includes(values.scope) && values.backup)
+  && (![rootScope, lookupScope, projectionScope].includes(values.scope) || !values['archive-historical'])
+  && (values.scope === projectionScope
+    ? values['consent-reviewed'] && values['consumers-retired'] && /^[a-f0-9]{64}$/.test(values['consumer-review'] ?? '')
+    : !values['consent-reviewed'] && values['consumer-review'] === undefined)
   && (values.apply ? values['writers-paused'] && values['consumers-retired']
     && /^[a-f0-9]{64}$/.test(values.confirm ?? '') : values.confirm === undefined),
 'Choose --live or --emulator and --audit, or use --dry-run/--apply with --scope and --backup. Apply requires --confirm, --writers-paused and --consumers-retired.');
@@ -230,8 +237,10 @@ try {
   requireState(!values.live || target === 'mentor-mentee-mvp', 'Unexpected live project.');
   const db = getFirestore(app);
   db.settings({ useBigInt: true });
-  const report = values.scope === rootScope
-    ? await runRootDetails(db, target, values.backup, values, 'retire')
+  const scoped = values.scope === rootScope ? runRootDetails
+    : values.scope === projectionScope ? runSharedProjection
+    : values.scope === lookupScope ? runRecommendationAccess : null;
+  const report = scoped ? await scoped(db, target, values.backup, values, 'retire', app)
     : await runLegacyScope(db, target, app);
   console.log(JSON.stringify(report, null, 2));
   if (report.holds.length) process.exitCode = 1;

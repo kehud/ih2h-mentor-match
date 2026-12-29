@@ -120,8 +120,9 @@ export async function enrichCanonicalProfile({
     && (bulk || (keyPattern.test(uid ?? '') && Object.hasOwn(workbookAudience, subject))),
   'Supply a target and operator, and either bulk mode or a profile UID and role.');
   requireState(workbook && !workbook.errors.length, 'The V2 workbook failed validation.');
-  requireState(parityMentorKey === undefined || (!bulk && subject === 'mentee' && keyPattern.test(parityMentorKey)),
-    'Shared-profile backfill requires one mentee UID and a valid mentor key.');
+  requireState(parityMentorKey === undefined || (process.env.FIRESTORE_EMULATOR_HOST
+    && target.startsWith('demo-') && !bulk && subject === 'mentee' && keyPattern.test(parityMentorKey)),
+    'Historical projection parity requires a demo emulator and one mentee UID.');
   const operatorAccount = await auth.getUser(operatorUid);
   requireState(!operatorAccount.disabled, 'The operator Auth account is disabled.');
 
@@ -212,6 +213,8 @@ export async function enrichCanonicalProfile({
 }
 
 export async function publishAssignmentProfile({ db, auth, mentorKey, operatorUid, subject, fields, consentRef, confirmation, workbook, target, disclosureOnly = false }) {
+  requireState(process.env.FIRESTORE_EMULATOR_HOST && target?.startsWith('demo-'),
+    'Historical assignment publication is emulator-only.');
   requireState(keyPattern.test(mentorKey ?? '') && keyPattern.test(operatorUid ?? '')
     && ['mentor', 'mentee'].includes(subject), 'Supply an assignment key, operator UID and profile subject.');
   const available = new Set(['email', 'phone', 'summaryEn', 'summaryHe',
@@ -445,8 +448,8 @@ async function main() {
   } });
   requireState(Boolean(values.live) !== Boolean(values.emulator), 'Choose --live or --emulator.');
   const canonicalMode = values['canonical-profile'] || values.uid !== undefined || values.bulk;
-  requireState(values['parity-mentor-key'] === undefined || (canonicalMode && !values.bulk),
-    '--parity-mentor-key requires single-UID canonical enrichment.');
+  requireState(values['parity-mentor-key'] === undefined || (values.emulator && canonicalMode && !values.bulk),
+    '--parity-mentor-key is restricted to historical single-UID emulator rehearsals.');
   requireState(canonicalMode
     ? values.workbook && !values['mentor-key'] && !values['consent-ref'] && !values['disclosure-only']
       && (values.bulk ? !values.uid && !values.subject && !values.fields : values.uid && values.subject && values.fields)

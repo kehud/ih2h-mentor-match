@@ -4,6 +4,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { appUrl } from './email/password-setup-link.mjs';
 import { mentorInvitation } from './email/mentor-invitation.mjs';
 import { deliverInvitation, isRetryable } from './mentor-invitations.mjs';
+import { encode } from './migration-recovery.mjs';
 
 const id = 'invitation0000000001';
 const jobPath = `invitations/${id}`;
@@ -124,12 +125,41 @@ test('an explicit resend generates a fresh link for the existing bound account',
   await assert.rejects(deliverInvitation(resend), /already claimed, sent/);
 });
 
+test('historical resend requires a verified canonical receipt and never dispatches the archive', async () => {
+  const state = fixture();
+  const originalId = 'invitation0000000002';
+  const path = 'invitations/' + originalId;
+  const job = state.records.get(jobPath);
+  const sentReceipt = { state: 'sent', assignedAt, mentorKey: job.mentorKey, menteeUid: job.menteeUid,
+    recipient, invitedAt: Timestamp.fromMillis(3000), messageId: 'original', sender: from };
+  const source = { ...sentReceipt, reservedUid: 'mentor-uid' };
+  const archive = { kind: 'mentor', dispatchable: false, recipientUid: 'mentor-uid',
+    history: JSON.stringify(encode(source)), sentReceipt };
+  state.records.set(jobPath, { ...job, resendOf: originalId });
+  state.records.set(assignmentPath, { ...state.records.get(assignmentPath), invitedAt: sentReceipt.invitedAt });
+  state.records.set('mentorInvitations/' + originalId, source);
+  await assert.rejects(deliverInvitation(state.options), /Resend must refer/);
+  state.records.delete('mentorInvitations/' + originalId);
+  for (const patch of [{ sentReceipt: undefined }, { history: 'invalid' }, { recipientUid: 'other' },
+    { sentReceipt: { ...sentReceipt, recipient: 'wrong@example.test' } },
+    { sentReceipt: { ...sentReceipt, assignedAt: Timestamp.fromMillis(2000) } }]) {
+    state.records.set(path, { ...archive, ...patch });
+    await assert.rejects(deliverInvitation(state.options), /Resend must refer/);
+  }
+  state.records.set(path, archive);
+  await assert.rejects(deliverInvitation({ ...state.options, id: originalId }), /Historical copies/);
+  assert.equal(await deliverInvitation(state.options), 'sent');
+  await assert.rejects(deliverInvitation(state.options), /already claimed/);
+  assert.equal(state.deliveries.length, 1);
+  assert.equal(state.records.get(path), archive);
+});
+
 test('a resend is blocked if the mentor connects before or during preparation', async () => {
   for (const connectDuringPreparation of [false, true]) {
     const state = fixture();
     const originalId = 'invitation0000000002';
     const original = state.records.get(jobPath);
-    state.records.set(`mentorInvitations/${originalId}`, { ...original, state: 'sent' });
+    state.records.set(`invitations/${originalId}`, { ...original, state: 'sent' });
     state.records.set(jobPath, { ...original, resendOf: originalId });
     const account = state.passwordAccount('mentor-uid', recipient);
     state.accounts.set(account.uid, account);

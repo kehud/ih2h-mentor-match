@@ -11,6 +11,7 @@ import { encodeMessage, mailbox } from './email/message.mjs';
 import { createSetupLinkGenerator } from './email/password-setup-link.mjs';
 import { canonicalInvitationName } from './approved-profile.mjs';
 import { mentorInvitation } from './email/mentor-invitation.mjs';
+import { verifiedReceipt } from './invitation-receipt.mjs';
 
 const leaseMs = 10 * 60 * 1000;
 const now = () => FieldValue.serverTimestamp();
@@ -30,36 +31,21 @@ export function isRetryable(job, time = Date.now()) {
     || (job.state === 'preparing' && job.leaseUntil instanceof Timestamp && job.leaseUntil.toMillis() < time);
 }
 
-async function assertLegacyDrained(db, tx) {
-  // Include potentially in-flight sends even when the old assignment no longer points at them.
-  const legacy = await tx.get(db.collection('mentorInvitations')
-    .where('state', 'in', ['approved', 'preparing', 'sending', 'uncertain', 'failed']));
-  for (const job of legacy.docs) {
-    const state = job.get('state');
-    if (state !== 'failed') throw new InvitationError('Drain or reconcile legacy invitations before canonical dispatch.');
-    const assignment = await tx.get(db.collection('mentorAssignments').doc(job.get('mentorKey')));
-    requireState(assignment.get('invitationId') !== job.id || !matchesAssignment(assignment.data(), job.data()),
-      'Resolve the retryable legacy invitation before canonical dispatch.');
-  }
+async function sentAncestor(db, tx, id, assignment) {
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9]{20}$/.test(id)) return;
+  const previous = (await tx.get(db.collection('invitations').doc(id))).data();
+  if (previous?.kind !== 'mentor') return;
+  if (previous.dispatchable === true) return previous;
+  const receipt = verifiedReceipt(previous);
+  if (receipt && previous.recipientUid === assignment.get('mentorUid')
+    && receipt.invitedAt.isEqual(assignment.get('invitedAt'))) return receipt;
 }
 
-async function sentAncestor(db, tx, id) {
-  const canonical = (await tx.get(db.collection('invitations').doc(id))).data();
-  if (canonical?.dispatchable === true) return canonical.kind === 'mentor' ? canonical : undefined;
-  if (canonical && (canonical.kind !== 'mentor' || canonical.dispatchable !== false
-    || canonical.sourcePath !== 'mentorInvitations/' + id)) return undefined;
-  // The historical copy stores an opaque typed payload. Keep the original receipt
-  // as the verifiable source for legacy resend ancestry during overlap.
-  return (await tx.get(db.collection('mentorInvitations').doc(id))).data();
-}
-
-async function loadContext(db, tx, ref) {
+async function loadContext(db, tx, ref, claiming = false) {
   const job = (await tx.get(ref)).data();
   requireState(job?.kind === 'mentor' && job.dispatchable === true,
     'Only approved canonical mentor jobs can be dispatched. Historical copies are read-only.');
-  requireState(!(await tx.get(db.collection('mentorInvitations').doc(ref.id))).exists,
-    'This invitation ID exists in the legacy collection. Reconcile before dispatch.');
-  await assertLegacyDrained(db, tx);
+  if (claiming) requireState(isRetryable(job), 'Invitation already claimed, sent, or awaiting reconciliation.');
   const key = job.mentorKey;
   const assignment = db.collection('mentorAssignments').doc(key);
   const [a, mentee, profile, operator] = await tx.getAll(
@@ -77,10 +63,10 @@ async function loadContext(db, tx, ref) {
     && (a.get('matchId') ?? mentee.get('selection.matchId')) === mentee.get('selection.matchId'), 'Assignment or selection changed.');
   requireState(!(a.get('portalMenteeUid') === job.menteeUid && a.get('portalAssignmentAt') instanceof Timestamp
     && a.get('portalAssignmentAt').isEqual(job.assignedAt)), 'Mentor already connected.');
-  if (job.resendOf) {
-    const previous = await sentAncestor(db, tx, job.resendOf);
+  if (Object.hasOwn(job, 'resendOf')) {
+    const previous = await sentAncestor(db, tx, job.resendOf, a);
     requireState(matchesAssignment(previous, job) && previous.state === 'sent'
-      && previous.mentorKey === key && mailbox(previous.recipient) === mailbox(job.recipient),
+      && previous.mentorKey === key && previous.recipient === job.recipient,
       'Resend must refer to a successful invitation for this assignment and recipient.');
   }
   const menteeDisplayName = canonicalInvitationName(profile.data(), job.menteeUid);
@@ -112,10 +98,10 @@ function transition(tx, ref, assignment, state, extra = {}, originalSentAt) {
   });
 }
 
-async function finish(db, ref, attempt, allowed, state, extra = {}, legacyReconciliation = false) {
+async function finish(db, ref, attempt, allowed, state, extra = {}) {
   await db.runTransaction(async tx => {
     const job = (await tx.get(ref)).data();
-    requireState(job && (legacyReconciliation || (job.kind === 'mentor' && job.dispatchable === true))
+    requireState(job?.kind === 'mentor' && job.dispatchable === true
       && job.attempt === attempt && allowed.includes(job.state), 'Attempt changed. Inspect the invitation before retrying.');
     const assignment = db.collection('mentorAssignments').doc(job.mentorKey);
     const a = await tx.get(assignment);
@@ -128,8 +114,7 @@ export async function deliverInvitation({ db, auth, id, from, prepare, generateL
   const ref = db.collection('invitations').doc(id);
   const attempt = randomUUID();
   const { job, mentorUid: uid } = await db.runTransaction(async tx => {
-    const { job, assignment, mentorUid } = await loadContext(db, tx, ref);
-    requireState(isRetryable(job), 'Invitation already claimed, sent, or awaiting reconciliation.');
+    const { job, assignment, mentorUid } = await loadContext(db, tx, ref, true);
     transition(tx, ref, assignment, 'preparing', {
       attempt, leaseUntil: Timestamp.fromMillis(Date.now() + leaseMs), startedAt: now()
     });
@@ -187,17 +172,14 @@ async function main() {
   try {
     const db = getFirestore(app);
     const canonicalRef = db.collection('invitations').doc(id);
-    const legacyRef = db.collection('mentorInvitations').doc(id);
     if (values.reconcile) {
-      const [canonical, legacy] = await db.getAll(canonicalRef, legacyRef);
-      const canonicalJob = canonical.get('kind') === 'mentor' && canonical.get('dispatchable') === true;
-      requireState(!canonicalJob || !legacy.exists, 'Invitation ID collision. Reconcile ownership before updating either record.');
-      const ref = canonicalJob ? canonicalRef : legacyRef;
-      const job = (canonicalJob ? canonical : legacy).data();
-      requireState(job && ['uncertain','sending'].includes(job.state) && job.dispatchAt instanceof Timestamp
+      const ref = canonicalRef;
+      const job = (await ref.get()).data();
+      requireState(job?.kind === 'mentor' && job.dispatchable === true
+        && ['uncertain','sending'].includes(job.state) && job.dispatchAt instanceof Timestamp
         && Date.now() - job.dispatchAt.toMillis() >= leaseMs, 'Only unresolved dispatches older than ten minutes can be reconciled.');
       await finish(db, ref, job.attempt, ['uncertain','sending'], values.reconcile === 'delivered' ? 'sent' : 'failed',
-        { reconciledAt: now(), reconciliation: values.reconcile }, !canonicalJob);
+        { reconciledAt: now(), reconciliation: values.reconcile });
       console.log('Reconciliation recorded.');
     } else if (values.send) {
       const from = mailbox(values.from);
@@ -207,13 +189,13 @@ async function main() {
       console.log(`Delivery state: ${state}`);
       if (state !== 'sent') process.exitCode = 1;
     } else {
-      const [canonical, legacy] = await db.getAll(canonicalRef, legacyRef);
-      const canonicalJob = canonical.get('kind') === 'mentor' && canonical.get('dispatchable') === true;
-      const snapshot = canonicalJob || !legacy.exists ? canonical : legacy;
-      requireState(snapshot.exists, 'Unknown invitation ID.');
-      console.log(JSON.stringify({ id, source: snapshot.ref.parent.id, dispatchable: canonicalJob && !legacy.exists, state: snapshot.get('state'), recipient: snapshot.get('recipient'),
-        messageId: snapshot.get('messageId') ?? null, sender: snapshot.get('sender') ?? null,
-        sentAt: snapshot.get('invitedAt')?.toDate().toISOString() ?? null }));
+      const snapshot = await canonicalRef.get();
+      const record = snapshot.data();
+      const job = record?.dispatchable === true ? record : verifiedReceipt(record);
+      requireState(record?.kind === 'mentor' && job, 'Unknown invitation or unverified history.');
+      console.log(JSON.stringify({ id, source: snapshot.ref.parent.id, dispatchable: record.dispatchable,
+        state: job.state, recipient: job.recipient, messageId: job.messageId ?? null, sender: job.sender ?? null,
+        sentAt: job.invitedAt?.toDate().toISOString() ?? null }));
     }
   } finally { await deleteApp(app); }
 }

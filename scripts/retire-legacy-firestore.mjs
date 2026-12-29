@@ -12,7 +12,7 @@ const aliases = ['menteeId', 'mentorId'];
 const blocked = new Map([
   ['mentorSharedProfiles', 'Keep the historical projection until V3 view, profile, approval and deployed-consumer parity is signed off.'],
   ['menteeSharedMentorProfiles', 'Keep the historical projection until V3 view, profile, approval and deployed-consumer parity is signed off.'],
-  ['mentorInvitations', 'Resend authorization and dispatch still require original receipts and the legacy dispatch gate.']
+  ['mentorInvitations', 'Retain original receipts pending verified canonical receipt backfill, deployed cutover and recovery review.']
 ]);
 const rootScope = 'root-details';
 const lookupScope = 'recommendationAccess';

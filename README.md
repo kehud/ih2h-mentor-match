@@ -135,9 +135,10 @@ and My Mentee route available before real invitations go out.
 
 New approvals and sends use `invitations`. Before enabling them, pause legacy
 approval, drain or reconcile legacy delivery, and stop all old worker processes
-and schedules. The canonical worker blocks on unresolved legacy work and cannot
-send a legacy job or a history copy. Retain original legacy receipts for resend
-checks and explicit reconciliation.
+and schedules. Follow the [invitation cutover gate](docs/FLOWS.md#invitation-cutover-gate)
+before switching rules and workers. The canonical worker cannot detect old jobs
+or reconcile legacy sends. Preserve originals and verify the structured receipt
+on the non-dispatchable history copy before enabling resends.
 
 ```sh
 # Read-only status and recipient check for the configured live project

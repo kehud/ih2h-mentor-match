@@ -24,6 +24,8 @@ import { encode } from './migration-recovery.mjs';
 
 assert.match(process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1):\d+$/);
 assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^(localhost|127\.0\.0\.1):\d+$/);
+// SheetJS ESM needs the Node adapter for fixture writes and importer readFile calls.
+XLSX.set_fs(fs);
 const app = initializeApp({ projectId: 'demo-mentor-import' });
 const db = getFirestore(app);
 const auth = getAuth(app);
@@ -535,6 +537,9 @@ function v2Recommendation(menteeEmail, mentorEmail, extra = {}) {
 }
 
 test('V3 imports symmetric private detail views and keeps snapshots and Auth identities stable', async () => {
+  const legacyInventory = () => Promise.all(['mentorSharedProfiles', 'menteeSharedMentorProfiles', 'mentorInvitations']
+    .map(async name => (await db.collection(name).get()).docs.map(doc => [doc.id, doc.updateTime])));
+  const beforeLegacy = await legacyInventory();
   const menteeEmail = 'v3-mentee@example.test';
   const mentorEmail = 'v3-mentor@example.test';
   const candidate = v2Recommendation(menteeEmail, mentorEmail, { mentorReasonsHe: '[]',
@@ -572,6 +577,7 @@ test('V3 imports symmetric private detail views and keeps snapshots and Auth ide
   assert.equal((await runImportV2(options)).firestoreWrites, 0);
   await assert.rejects(runImportV2(make('v3-conflict', { ...candidate, matchScore: 40 })), /existing rank or score differs/);
   assert.equal((await root.ref.get()).get('matchScore'), candidate.matchScore);
+  assert.deepEqual(await legacyInventory(), beforeLegacy);
 });
 
 async function canonicalEnrichmentFixture(label, { assigned = true } = {}) {
@@ -912,6 +918,7 @@ test('shared-profile backfill adds only absent fields that agree with approved l
     await canonicalEnrichmentFixture('shared-profile-parity-backfill');
   const input = { ...options, uid: menteeUid, subject: 'mentee',
     fields: ['goalsEn'], parityMentorKey: assignment.id };
+  await assert.rejects(enrichCanonicalProfile({ ...input, target: 'non-demo' }), /demo emulator/);
   const missingLegacy = await enrichCanonicalProfile(input);
   assert.equal(missingLegacy.held, 1);
   await legacyShared.update({ goalsEn: 'Practice interviewing' });
@@ -961,7 +968,7 @@ test('assignment publication checks the canonical lock and preserves the selecte
   const fixture = await canonicalEnrichmentFixture('publish-canonical-lock');
   const { match, assignment, mentorUid, menteeUid, options } = fixture;
   const key = assignment.id;
-  const input = { db, auth, operatorUid: options.operatorUid, mentorKey: key, subject: 'mentor',
+  const input = { db, auth, target: options.target, operatorUid: options.operatorUid, mentorKey: key, subject: 'mentor',
     fields: ['email', 'summaryEn'], consentRef: 'synthetic-approved-fixture' };
   const user = db.doc(`users/${menteeUid}`);
   await user.update({ 'selection.matchId': 'different-match' });
@@ -1334,6 +1341,62 @@ test('recommendationAccess retirement and recovery require 71 exact childless ca
     await deleteApp(fixture);
     if (artifactRoot && path.basename(artifactRoot).startsWith(projectId + '-emulators-')) {
       fs.rmSync(artifactRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test('canonical invitation receipt backfill preserves history and rejects collisions and stale previews', async () => {
+  const projectId = 'demo-receipt-' + process.pid;
+  const fixture = initializeApp({ projectId }, projectId);
+  const store = getFirestore(fixture);
+  const env = { ...process.env, GCLOUD_PROJECT: projectId };
+  const command = async (script, ...args) => (await execute(process.execPath,
+    [`scripts/${script}.mjs`, '--emulator', ...args], { env })).stdout;
+  const id = 'invitation0000000001';
+  const original = store.doc('mentorInvitations/' + id);
+  const copy = store.doc('invitations/' + id);
+  const owner = store.doc('users/mentor');
+  const assignment = store.doc('mentorAssignments/key');
+  const assignedAt = Timestamp.fromMillis(1000);
+  const invitedAt = Timestamp.fromMillis(5000);
+  const recipient = 'mentor@example.test';
+  const sentReceipt = { state: 'sent', mentorKey: 'key', menteeUid: 'mentee', assignedAt, invitedAt,
+    recipient, sender: 'operator@example.test', messageId: 'saved' };
+  const data = { ...sentReceipt, reservedUid: 'mentor' };
+  const history = { kind: 'mentor', dispatchable: false, recipientUid: 'mentor',
+    sourcePath: original.path, history: JSON.stringify(encode(data)) };
+  let root;
+  async function prepare() {
+    const dir = (await command('migration-recovery', '--backup')).match(/Backup complete: (.+) \(/)[1];
+    root = path.dirname(dir);
+    return async (...args) => JSON.parse(await command('backfill-invitation-receipt', '--backup', dir, ...args));
+  }
+  try {
+    await original.create(data);
+    await owner.create({ role: 'mentor', mentorKey: 'key', email: recipient });
+    await assignment.create({ invitationId: id, invitationState: 'sent', mentorUid: 'mentor',
+      menteeUid: 'mentee', assignedAt, invitedAt });
+    await copy.create({ ...history, dispatchable: true });
+    await assert.rejects((await prepare())('--dry-run'), /Unverified invitation history/);
+    await copy.set(history);
+    const before = await store.getAll(original, owner, assignment);
+    const stale = await prepare();
+    const plan = await stale('--dry-run');
+    await copy.update({ history: 'changed' });
+    await assert.rejects(stale('--writers-paused', '--confirm', plan.confirmation), /Backup mismatch/);
+    await copy.set(history);
+    const run = await prepare();
+    const { confirmation } = await run('--dry-run');
+    await assert.rejects(run('--confirm', confirmation), /writers-paused/);
+    await assert.rejects(run('--writers-paused', '--confirm', '0'.repeat(64)), /Stale preview/);
+    assert.equal((await run('--writers-paused', '--confirm', confirmation)).applied, true);
+    assert.deepEqual((await copy.get()).data(), { ...history, sentReceipt });
+    assert.equal((await (await prepare())('--dry-run')).additions, 0);
+    await assertDocumentsUnchanged(before);
+  } finally {
+    await deleteApp(fixture);
+    if (root && path.basename(root).startsWith(projectId + '-emulators-')) {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   }
 });

@@ -289,7 +289,18 @@ test('only a confirmed resend can replace a successful job; an in-flight resend 
   assert.equal((await getDoc(doc(operator, 'mentorAssignments/mentor-key'))).get('invitedAt').toMillis(), 5000);
 });
 
-test('a canonical resend can use an original legacy receipt while the history copy stays read-only', async () => {
+test('a canonical history ID cannot be reused for a fresh approval', async () => {
+  await seedInvitationApproval();
+  const operator = environment.authenticatedContext('operator').firestore();
+  await privileged(db => setDoc(doc(db, 'invitations', invitationId), {
+    kind: 'mentor', dispatchable: false, history: 'archived'
+  }));
+  await assertFails(approve(operator));
+  await assertFails(approve(operator, 'invitation0000000002', { sentReceipt: { state: 'sent' } }));
+  await assertSucceeds(approve(operator, 'invitation0000000002'));
+});
+
+test('resend requires an immutable canonical sent receipt even when a legacy original exists', async () => {
   await seedInvitationApproval();
   const operator = environment.authenticatedContext('operator').firestore();
   const sentAt = Timestamp.fromMillis(5000);
@@ -300,7 +311,8 @@ test('a canonical resend can use an original legacy receipt while the history co
       mentorKey: 'mentor-key', menteeUid: 'mentee-uid', assignedAt, recipient, state: 'sent', invitedAt: sentAt
     });
     batch.set(doc(db, 'invitations', invitationId), {
-      kind: 'mentor', dispatchable: false, sourcePath: `mentorInvitations/${invitationId}`
+      kind: 'mentor', dispatchable: false, recipientUid: 'mentor-uid', history: 'archived',
+      sourcePath: `mentorInvitations/${invitationId}`
     });
     batch.update(doc(db, 'mentorAssignments/mentor-key'), {
       invitationId, invitationState: 'sent', invitedAt: sentAt
@@ -308,11 +320,21 @@ test('a canonical resend can use an original legacy receipt while the history co
     await batch.commit();
   });
   await assertFails(updateDoc(doc(operator, 'invitations', invitationId), { dispatchable: true }));
-  await assertSucceeds(getDoc(doc(operator, 'mentorInvitations', invitationId)));
+  await assertFails(getDoc(doc(operator, 'mentorInvitations', invitationId)));
   await assertFails(getDoc(doc(mentor, 'mentorInvitations', invitationId)));
-  await privileged(db => updateDoc(doc(db, 'mentorInvitations', invitationId), { recipient: 'different@example.test' }));
   await assertFails(approve(operator, resend, { resendOf: invitationId }));
-  await privileged(db => updateDoc(doc(db, 'mentorInvitations', invitationId), { recipient }));
+  const sentReceipt = { mentorKey: 'mentor-key', menteeUid: 'mentee-uid', assignedAt,
+    recipient, state: 'sent', invitedAt: sentAt, messageId: 'original', sender: 'operator@example.test' };
+  await assertFails(updateDoc(doc(operator, 'invitations', invitationId), { sentReceipt }));
+  await privileged(db => deleteDoc(doc(db, 'mentorInvitations', invitationId)));
+  for (const change of [{ recipient: 'different@example.test' }, { state: 'failed' },
+    { assignedAt: Timestamp.fromMillis(0) }, { menteeUid: 'other' }, { mentorKey: 'other' }]) {
+    await privileged(db => updateDoc(doc(db, 'invitations', invitationId), { sentReceipt: { ...sentReceipt, ...change } }));
+    await assertFails(approve(operator, resend, { resendOf: invitationId }));
+  }
+  await privileged(db => updateDoc(doc(db, 'invitations', invitationId), { sentReceipt, recipientUid: 'other' }));
+  await assertFails(approve(operator, resend, { resendOf: invitationId }));
+  await privileged(db => updateDoc(doc(db, 'invitations', invitationId), { recipientUid: 'mentor-uid' }));
   await assertSucceeds(approve(operator, resend, { resendOf: invitationId }));
   assert.equal((await getDoc(doc(operator, 'invitations', invitationId))).get('dispatchable'), false);
 });
